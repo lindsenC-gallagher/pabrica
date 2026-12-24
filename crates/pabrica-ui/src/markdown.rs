@@ -174,6 +174,15 @@ impl MermaidRenderer for InApp {
     }
 }
 
+/// The ids of the parts of a flowchart, or none when it cannot be read.
+pub fn part_ids(source: &str) -> Vec<String> {
+    let parsed = std::panic::catch_unwind(|| mermaid_rs_renderer::parse_mermaid(source));
+    let Ok(Ok(parsed)) = parsed else {
+        return Vec::new();
+    };
+    parsed.graph.nodes.into_keys().collect()
+}
+
 /// The renderer the app uses.
 pub fn default_renderer() -> Arc<dyn MermaidRenderer> {
     Arc::new(InApp)
@@ -383,7 +392,7 @@ fn rendered(src: &str, dark: bool, renderer: &dyn MermaidRenderer) -> Rendered {
     })
 }
 
-fn diagram(
+pub(crate) fn diagram(
     id: SharedString,
     src: String,
     renderer: &dyn MermaidRenderer,

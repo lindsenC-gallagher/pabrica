@@ -12,6 +12,7 @@ use crate::keymap::KeymapStyle;
 type Seen = Arc<Mutex<Vec<Command>>>;
 
 const BOOK_MD: &str = "---\ntitle: Queue is stuck\nmatch:\n  - service: alarms\n    title: queue\nenvironment: dev\nrange: 6h\n---\nRestart **nothing** yet.\n\n```prometheus\ntitle: Depth\nquery: up\n```\n\n```logs\nfilter: timeout\n```\n\n```pods\nnamespace: doors\n```\n";
+const PARTS: &str = "---\ntitle: Parts\nmatch: [{ service: alarms }]\nenvironment: dev\nrange: 6h\n---\nSee [the wiki](https://example.com/wiki).\n\n```diagram\nflow: |\n  api[Doors API] --> worker\n  worker --> db[(Database)]\n  api --> mq\n  mq --> other\nchecks:\n  api: { pods: doors-api, namespace: doors }\n  worker: { pods: worker, namespace: doors }\n  db: { prometheus: up, red_below: 1 }\n  mq: { alarm: Alarms }\n```\n";
 const OTHER: &str =
     "---\ntitle: Any alarm\nmatch: [{ service: alarms }]\nenvironment: dev\n---\nCall someone.\n";
 
@@ -20,6 +21,14 @@ fn incident(id: &str, title: &str, service: &str) -> Incident {
         "id": id, "title": title, "status": "triggered", "urgency": "high",
         "service": { "id": "S", "name": service }, "url": "",
         "created_at": "2026-12-24T00:00:00Z"
+    }))
+    .unwrap()
+}
+
+fn pod(name: &str, status: &str) -> pabrica_core::Pod {
+    serde_json::from_value(serde_json::json!({
+        "context": "dev", "namespace": "doors", "name": name, "ready": "1/1",
+        "status": status, "restarts": 0
     }))
     .unwrap()
 }
@@ -36,7 +45,9 @@ fn engine(seen: Seen) -> EngineHandle {
                 ])),
                 Command::MetricsQuery(_) => Ok(Reply::Metrics(Vec::new())),
                 Command::DevopsPods { .. } => Ok(Reply::Pods(Box::new(PodList {
-                    pods: Vec::new(),
+                    pods: [("doors-api-1", "Running"), ("worker-1", "CrashLoopBackOff")]
+                        .map(|(name, status)| pod(name, status))
+                        .into(),
                     errors: Vec::new(),
                 }))),
                 Command::DevopsLogsQuery(_) => Ok(Reply::Logs(Box::default())),
@@ -104,6 +115,28 @@ fn on_books(
         .stack_size(16 * 1024 * 1024)
         .spawn(run);
     run.unwrap().join().unwrap();
+}
+
+/// The kinds of reads a diagram asked for.
+fn cells_of(seen: &Seen) -> Vec<&'static str> {
+    let sent = std::mem::take(&mut *seen.lock().unwrap());
+    let mut out: Vec<&str> = (sent.iter())
+        .filter_map(|c| match c {
+            Command::MetricsQuery(q) => {
+                assert_eq!((q.env.as_str(), q.range_secs), ("dev", 0));
+                Some("query")
+            }
+            Command::DevopsPods { filter } => {
+                assert_eq!(filter.env.as_deref(), Some("dev"));
+                assert_eq!(filter.namespace.as_deref(), Some("doors"));
+                Some("pods")
+            }
+            Command::IncidentList | Command::ConfigGet | Command::SecretStatus { .. } => None,
+            other => panic!("a runbook only reads: {other:?}"),
+        })
+        .collect();
+    out.sort();
+    out
 }
 
 /// What its cells asked for, and nothing else but reads.
@@ -181,6 +214,45 @@ fn the_key_opens_the_runbook_of_the_incident_and_esc_goes_back() {
         });
         press("alt-down alt-v", cx);
         assert_eq!(shown(page, cx), None, "none is for the second incident");
+    });
+}
+
+#[test]
+fn a_diagram_colours_each_part_by_its_check_and_no_check_is_never_green() {
+    on_books(&[("p.md", PARTS)], |page, seen, cx| {
+        press("alt-down alt-v", cx);
+        assert_eq!(cells_of(seen), ["pods", "pods", "query"]);
+        assert!(cx.debug_bounds("runbook-diagram").is_some());
+        page.read_with(cx, |p, cx| {
+            let theme = cx.theme();
+            let open = p.books.open.as_ref().unwrap();
+            let book = p.books.get(&open.path).unwrap();
+            let Some(Cell::Diagram(d)) = book.cells.get(1) else {
+                panic!("{:?}", book.cells)
+            };
+            let source = p.coloured(1, d, theme);
+            for (id, want) in [
+                ("api", Health::Good),
+                ("worker", Health::Bad),
+                // The query has no data.
+                ("db", Health::Unknown),
+                ("mq", Health::Bad),
+                ("other", Health::Unknown),
+            ] {
+                let fill = gpui_component::Colorize::to_hex(&want.colours(theme).0);
+                let line = format!("style {id} fill:{fill},");
+                assert!(source.contains(&line), "{line} in {source}");
+            }
+            use crate::markdown::MermaidRenderer as _;
+            let svg = crate::markdown::InApp.render_svg(&source, true).unwrap();
+            let red = gpui_component::Colorize::to_hex(&Health::Bad.colours(theme).0);
+            assert!(svg.contains(&red), "the drawing has the colours");
+        });
+        press("g x", cx);
+        cx.update(|window, cx| {
+            use gpui_component::WindowExt as _;
+            assert!(window.has_active_dialog(cx), "the picker has its links");
+        });
     });
 }
 

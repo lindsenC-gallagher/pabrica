@@ -1,6 +1,7 @@
 //! Runbooks: one Markdown file each in `<config>/runbooks/`. Code blocks with a known name are
 //! cells that read live data. The plan is in `docs/plans/runbooks.md`.
 
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use pabrica_core::{Incident, IncidentUrgency};
@@ -45,6 +46,33 @@ pub enum Cell {
     Text(String),
     Chart(MetricsPanel),
     Panel(Panel),
+    Diagram(Diagram),
+}
+
+/// Parts and links in Mermaid, each part coloured by the check behind it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Diagram {
+    pub flow: String,
+    /// By the id of the part in `flow`.
+    pub checks: BTreeMap<String, Check>,
+}
+
+/// What says if one part of a [`Diagram`] is well.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Check {
+    /// Pods with this name, or whose name starts with it and a dash.
+    Pods {
+        name: String,
+        namespace: Option<String>,
+    },
+    /// The latest value of each series of a PromQL query.
+    Prometheus {
+        query: String,
+        red_below: Option<f64>,
+        red_above: Option<f64>,
+    },
+    /// Open PagerDuty incidents of the service with this name or id.
+    Alarm(String),
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -75,6 +103,25 @@ struct Chart {
     title: String,
     #[serde(flatten)]
     rest: serde_json::Map<String, serde_json::Value>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawDiagram {
+    flow: String,
+    #[serde(default)]
+    checks: BTreeMap<String, RawCheck>,
+}
+
+#[derive(Default, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+struct RawCheck {
+    pods: Option<String>,
+    namespace: Option<String>,
+    prometheus: Option<String>,
+    red_below: Option<f64>,
+    red_above: Option<f64>,
+    alarm: Option<String>,
 }
 
 /// Reads and checks one runbook. Errors start with `file_name` and name the line.
@@ -130,6 +177,7 @@ fn cells(body: &str, first: usize, minutes: u64) -> Result<Vec<Cell>, String> {
         let say = |e: String| format!("line {}, {name}: {e}", first + at);
         let cell = match name {
             "prometheus" => chart(&inner).map(Cell::Chart),
+            "diagram" => diagram(&inner).map(Cell::Diagram),
             "logs" | "pods" => panel(name, &inner, minutes).map(Cell::Panel),
             _ => {
                 text.push_str(&format!("{line}\n{inner}{mark}\n"));
@@ -166,6 +214,65 @@ fn chart(text: &str) -> Result<MetricsPanel, String> {
     match p.query.trim().is_empty() || !(1..=12).contains(&p.width) {
         true => Err("it needs a query, and a width of 1 to 12".into()),
         false => Ok(p),
+    }
+}
+
+fn diagram(text: &str) -> Result<Diagram, String> {
+    let RawDiagram { mut flow, checks } = yaml(text)?;
+    let words = |t: &str| -> Vec<String> {
+        let split = t.split(|c: char| !(c.is_alphanumeric() || c == '_'));
+        split.map(str::to_owned).collect()
+    };
+    let known = words(&flow);
+    let first = known.iter().find(|w| !w.is_empty());
+    let Some(first) = first else {
+        return Err("flow must not be empty".into());
+    };
+    if !matches!(first.as_str(), "flowchart" | "graph") {
+        flow.insert_str(0, "flowchart LR\n");
+    }
+    let one = |(id, raw): (String, RawCheck)| match known.contains(&id) {
+        false => Err(format!(
+            "{id} has a check, but it is not a part of the flow"
+        )),
+        true => check(raw)
+            .map(|c| (id.clone(), c))
+            .map_err(|e| format!("{id}: {e}")),
+    };
+    let checks = checks.into_iter().map(one).collect::<Result<_, _>>()?;
+    Ok(Diagram { flow, checks })
+}
+
+fn check(raw: RawCheck) -> Result<Check, String> {
+    let limits = raw.red_below.is_some() || raw.red_above.is_some();
+    match raw {
+        RawCheck {
+            pods: Some(name),
+            prometheus: None,
+            alarm: None,
+            namespace,
+            ..
+        } if !limits && !name.trim().is_empty() => Ok(Check::Pods { name, namespace }),
+        RawCheck {
+            prometheus: Some(query),
+            pods: None,
+            namespace: None,
+            alarm: None,
+            red_below,
+            red_above,
+        } if limits && !query.trim().is_empty() => Ok(Check::Prometheus {
+            query,
+            red_below,
+            red_above,
+        }),
+        RawCheck {
+            alarm: Some(service),
+            pods: None,
+            namespace: None,
+            prometheus: None,
+            ..
+        } if !limits && !service.trim().is_empty() => Ok(Check::Alarm(service)),
+        _ => Err("a check is one of: pods, with a namespace if you like. prometheus, with red_below or red_above. alarm".into()),
     }
 }
 
@@ -267,6 +374,40 @@ mod tests {
     }
 
     #[test]
+    fn a_diagram_has_a_flow_and_a_check_for_each_part_that_has_one() {
+        let cell = |flow: &str| {
+            let text = format!(
+                "---\ntitle: a\n---\n```diagram\nflow: |\n{flow}checks:\n  api: {{ pods: checkout-api }}\n  db: {{ prometheus: \"pg_up\", red_below: 1 }}\n  mq: {{ alarm: queues }}\n```\n"
+            );
+            match parse_runbook(&text, "a.md").unwrap().cells.remove(0) {
+                Cell::Diagram(d) => d,
+                other => panic!("{other:?}"),
+            }
+        };
+        let d = cell("  api[Checkout API] --> db[(Database)]\n  api --> mq\n");
+        assert!(
+            d.flow.starts_with("flowchart LR\napi[Checkout API]"),
+            "{}",
+            d.flow
+        );
+        let want = [
+            Check::Pods {
+                name: "checkout-api".into(),
+                namespace: None,
+            },
+            Check::Prometheus {
+                query: "pg_up".into(),
+                red_below: Some(1.),
+                red_above: None,
+            },
+            Check::Alarm("queues".into()),
+        ];
+        assert!(d.checks.values().eq(&want), "{:?}", d.checks);
+        let own = cell("  graph TD\n  api --> db\n  db --> mq\n");
+        assert!(own.flow.starts_with("graph TD\n"), "{}", own.flow);
+    }
+
+    #[test]
     fn a_mistake_names_the_file_and_the_line() {
         for (text, want) in [
             ("no head", "must start with a --- block"),
@@ -283,6 +424,19 @@ mod tests {
             (
                 "---\ntitle: a\n---\n```pods\n",
                 "line 4, pods: the block has no end",
+            ),
+            (
+                "---\ntitle: a\n---\n```diagram\nflow: a --> b\nchecks:\n  c: { pods: x }\n```\n",
+                "line 4, diagram: c has a check, but it is not a part of the flow",
+            ),
+            // With no limit it could never be red.
+            (
+                "---\ntitle: a\n---\n```diagram\nflow: a --> b\nchecks:\n  a: { prometheus: up }\n```\n",
+                "a: a check is one of",
+            ),
+            (
+                "---\ntitle: a\n---\n```diagram\nflow: a --> b\nchecks:\n  a: { pod: x }\n```\n",
+                "pod",
             ),
         ] {
             let e = parse_runbook(text, "a.md").unwrap_err();

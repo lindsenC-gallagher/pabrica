@@ -1,6 +1,8 @@
-//! A runbook on the PagerDuty view, in place of the list: its text, with the charts, logs and
-//! pods it names between. It only reads: a cell can become no other command than those three.
+//! A runbook on the PagerDuty view, in place of the list: its text, with the charts, logs, pods and
+//! diagrams it names between. It only reads: a cell can become no other command than those of
+//! charts, logs and pods.
 
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
 use gpui::prelude::FluentBuilder as _;
@@ -12,14 +14,16 @@ use gpui_component::alert::Alert;
 use gpui_component::button::{Button, ButtonVariants};
 use gpui_component::text::TextView;
 use gpui_component::{ActiveTheme, Selectable, Sizable, h_flex, v_flex};
-use pabrica_config::{Cell, Runbook, runbooks_for};
+use pabrica_config::{Cell, Check, Diagram, Runbook, runbooks_for};
 use pabrica_core::{DevopsView, Incident};
 
+use super::health::{self, Health};
 use super::time_range::TimeRange;
 use super::{DevopsPage, REFRESH_KEYS, TAB_HINT, hint, step};
 use crate::reading_cursor::Move;
 
 pub(super) const OPEN_KEYS: &str = "alt-v";
+pub(super) const LINK_KEYS: &str = "g x";
 /// The place of its cells among the panels, after any dashboard's.
 pub(super) const BOOK: usize = usize::MAX;
 /// The same for its charts, which are kept by panel only.
@@ -32,6 +36,8 @@ pub(super) struct Books {
     good: Vec<(PathBuf, Runbook)>,
     bad: Vec<(PathBuf, String)>,
     pub open: Option<Open>,
+    /// How each part of a diagram is, by its cell and id.
+    health: HashMap<(usize, String), (Health, String)>,
     /// Counts the times its cells ran, so an old answer is dropped.
     run: u64,
 }
@@ -56,6 +62,7 @@ impl Default for Books {
             good: Vec::new(),
             bad: Vec::new(),
             open: None,
+            health: HashMap::new(),
             run: 0,
         }
     }
@@ -190,6 +197,7 @@ impl DevopsPage {
 
     fn forget_cells(&mut self) {
         self.books.run += 1;
+        self.books.health.clear();
         self.panels.retain(|(d, _), _| *d != BOOK);
         self.metrics_data.retain(|(p, _), _| *p < CHARTS);
         self.metrics_legend.retain(|p, _| *p < CHARTS);
@@ -216,6 +224,25 @@ impl DevopsPage {
         for (i, cell) in book.cells.iter().enumerate() {
             match cell {
                 Cell::Text(_) => {}
+                Cell::Diagram(d) => {
+                    for (id, check) in &d.checks {
+                        let at = (i, id.clone());
+                        let Some(cmd) = health::command(check, env.as_deref(), span) else {
+                            continue;
+                        };
+                        let (engine, check) = (self.engine.clone(), check.clone());
+                        cx.spawn(async move |this, cx| {
+                            let got = health::judge(&check, engine.call(cmd).await);
+                            let _ = this.update(cx, |this, cx| {
+                                if still(this) {
+                                    this.books.health.insert(at, got);
+                                    cx.notify();
+                                }
+                            });
+                        })
+                        .detach();
+                    }
+                }
                 Cell::Panel(panel) => {
                     self.load_panel((BOOK, i), panel, env.as_deref(), still, cx);
                 }
@@ -229,6 +256,83 @@ impl DevopsPage {
                 },
             }
         }
+    }
+
+    /// How one part is now. An alarm is read from the incidents the page has.
+    fn part_health(&self, cell: usize, id: &str, check: &Check) -> (Health, String) {
+        if let Check::Alarm(service) = check {
+            return health::alarm(service, self.incidents.as_ref());
+        }
+        let known = self.books.health.get(&(cell, id.to_owned())).cloned();
+        known.unwrap_or((Health::Unknown, "Loading...".into()))
+    }
+
+    /// A diagram's Mermaid source with the colours of now.
+    fn coloured(&self, cell: usize, d: &Diagram, theme: &gpui_component::Theme) -> String {
+        health::coloured(&d.flow, theme, |id| {
+            let check = d.checks.get(id);
+            check.map_or(Health::Unknown, |c| self.part_health(cell, id, c).0)
+        })
+    }
+
+    /// `g x`: the links and the diagrams of the open runbook, to pick by key.
+    pub(super) fn pick_book_link(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.view != DevopsView::Pagerduty {
+            return;
+        }
+        let Some(open) = &self.books.open else { return };
+        let Ok(book) = self.books.get(&open.path) else {
+            return;
+        };
+        let mut source = String::new();
+        for (i, cell) in book.cells.iter().enumerate() {
+            match cell {
+                Cell::Text(text) => source.push_str(&format!("{text}\n\n")),
+                Cell::Diagram(d) => {
+                    let flow = self.coloured(i, d, cx.theme());
+                    source.push_str(&format!("```mermaid\n{flow}\n```\n\n"));
+                }
+                Cell::Chart(_) | Cell::Panel(_) => {}
+            }
+        }
+        let items = crate::markdown::picks(&source, crate::markdown::default_renderer(), cx);
+        crate::link_picker::open(items, window, cx);
+    }
+
+    fn diagram_card(&self, i: usize, d: &Diagram, cx: &Context<Self>) -> AnyElement {
+        let theme = cx.theme();
+        let rows = d.checks.iter().map(|(id, check)| {
+            let (health, why) = self.part_health(i, id, check);
+            h_flex()
+                .gap_2()
+                .text_sm()
+                .child(
+                    div()
+                        .flex_none()
+                        .size_2()
+                        .rounded_full()
+                        .bg(health.colours(theme).0),
+                )
+                .child(div().flex_none().child(id.clone()))
+                .child(
+                    div()
+                        .min_w_0()
+                        .text_color(theme.muted_foreground)
+                        .child(format!("{}: {why}", health.label())),
+                )
+        });
+        v_flex()
+            .debug_selector(|| "runbook-diagram".into())
+            .gap_1()
+            .child(crate::markdown::diagram(
+                format!("devops-book-diagram-{i}").into(),
+                self.coloured(i, d, theme),
+                &crate::markdown::InApp,
+                theme.is_dark(),
+                cx,
+            ))
+            .children(rows.collect::<Vec<_>>())
+            .into_any_element()
     }
 
     /// Above the incidents: each file that cannot be read, and why.
@@ -283,6 +387,15 @@ impl DevopsPage {
                     .small()
                     .ghost()
                     .on_click(cx.listener(|this, _, _, cx| this.load_runbooks(cx))),
+            )
+            .child(
+                Button::new("devops-book-links")
+                    .label("Links")
+                    .child(hint(LINK_KEYS))
+                    .small()
+                    .ghost()
+                    .tooltip("The links and diagrams of this runbook")
+                    .on_click(cx.listener(|this, _, w, cx| this.pick_book_link(w, cx))),
             )
             .when(open.fits.len() > 1, |bar| {
                 let tabs = open.fits.iter().enumerate().map(|(i, path)| {
@@ -345,6 +458,7 @@ impl DevopsPage {
                         Cell::Chart(panel) => self
                             .metric_card(BOOK, CHARTS + i, panel, cx)
                             .into_any_element(),
+                        Cell::Diagram(d) => self.diagram_card(i, d, cx),
                         Cell::Panel(panel) => {
                             let card = v_flex()
                                 .border_1()

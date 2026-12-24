@@ -3,6 +3,7 @@
 //! only while its view shows. See `docs/specs/devops.md`.
 
 mod copy;
+mod health;
 mod highlight;
 mod incidents;
 mod kube;
@@ -99,7 +100,9 @@ gpui::actions!(
         OpenFolder,
         PodInTab,
         OpenPagerduty,
-        OpenRunbook
+        OpenRunbook,
+        /// The links and diagrams of the open runbook, to pick by key.
+        PickLink
     ]
 );
 
@@ -190,6 +193,7 @@ fn bind(cx: &mut App) {
         K::new("alt-x", PodInTab, c),
         K::new("ctrl-o", OpenPagerduty, c),
         K::new(runbooks::OPEN_KEYS, OpenRunbook, c),
+        K::new(runbooks::LINK_KEYS, PickLink, Some("DevopsPage && !Input")),
     ]);
 }
 
@@ -3492,6 +3496,7 @@ impl Render for DevopsPage {
                 }
             }))
             .on_action(cx.listener(|this, _: &OpenRunbook, _, cx| this.key_runbook(cx)))
+            .on_action(cx.listener(|this, _: &PickLink, w, cx| this.pick_book_link(w, cx)))
             .on_action(cx.listener(|this, _: &ToggleFavourites, _, cx| {
                 if this.view == DevopsView::Kubernetes && !this.cfg.kube.favourites.is_empty() {
                     this.set_show_all(!this.cfg.kube.show_all, cx);

@@ -1,6 +1,6 @@
 # Runbooks for PagerDuty alerts
 
-**Status:** a proposal, 2026-12-24. The format was left open for you to decide. The first version below is meant to be built behind a switch that is off (`features.runbooks`), so nothing changes until you turn it on.
+**Status:** steps 1 and 2 are built, 2026-12-24. The format was left open for you to decide. It is all behind a switch that is off (`features.runbooks`), so nothing changes until you turn it on.
 
 ## What you get
 
@@ -71,7 +71,18 @@ checks:
 ```
 ````
 
-A part with no check, or a check that cannot be read, is grey. It is never green by default.
+A part with no check, or a check that cannot be read, is grey. It is never green by default. Under the picture is a line for each check that says why it has its colour.
+
+| Check | Green | Red | Grey |
+|---|---|---|---|
+| `{ pods: name, namespace: optional }` | Every pod with that name is healthy | One is not | There is no such pod, or a cluster did not answer |
+| `{ prometheus: "query", red_below: 1, red_above: 9 }` | Every series is inside the limits | One is past a limit | There is no data |
+| `{ alarm: service }` | Never | The PagerDuty service has an open incident | It has none, as pabrica may not follow that service |
+
+- A pod fits when its name is the word, or starts with it and a dash. Pods that are going away do not count.
+- A `prometheus` check needs at least one of the two limits.
+- `flow` is left to right when it does not start with `flowchart` or `graph`.
+- `g x` lists the links and diagrams of the runbook. A diagram opens large, with zoom.
 
 ## Questions for you
 

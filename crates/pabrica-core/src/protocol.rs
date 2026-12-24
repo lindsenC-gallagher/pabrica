@@ -1019,6 +1019,7 @@ pub const SOCKET_ACTIONS: &[&str] = &[
     "pabrica::PageHome",
     "devops::Manage",
     "devops::OpenRunbook",
+    "devops::PickLink",
     "devops::PodInTab",
     "devops::RangeBack",
     "devops::RangeForward",
