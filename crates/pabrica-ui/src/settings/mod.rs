@@ -134,6 +134,8 @@ pub struct SettingsPage {
     stops: std::cell::RefCell<HashMap<String, FocusHandle>>,
     /// Set by a key move; the row holding focus scrolls into view on the next paint.
     reveal: std::rc::Rc<std::cell::Cell<bool>>,
+    /// The control that was last brought into view.
+    revealed: std::rc::Rc<std::cell::RefCell<Option<FocusHandle>>>,
     /// Last paint.s group headings and rows, by window y, for `}` and `{`.
     heads: Marks<gpui::Pixels>,
     rows: Marks<(gpui::Pixels, FocusHandle)>,
@@ -209,6 +211,7 @@ impl SettingsPage {
             sections: gpui::ScrollHandle::new(),
             stops: Default::default(),
             reveal: Default::default(),
+            revealed: Default::default(),
             heads: Default::default(),
             rows: Default::default(),
             _subs: subs,
@@ -1064,13 +1067,21 @@ impl SettingsPage {
             self.scroll.clone(),
             self.rows.clone(),
         );
+        let last = self.revealed.clone();
         let (_, edge) = crate::theme::cursor_colors(true, cx);
         let ring = handle.clone();
         el.relative().track_focus(&handle).child(
             gpui::canvas(
                 move |b, window, cx| {
                     rows.borrow_mut().push((b.top(), handle.clone()));
-                    if reveal.get() && handle.contains_focused(window, cx) {
+                    if !handle.contains_focused(window, cx) {
+                        return;
+                    }
+                    // Tab out of a text box is the kit's own, so it sets no `reveal`.
+                    let now = window.focused(cx);
+                    let tabbed = window.last_input_was_keyboard() && *last.borrow() != now;
+                    *last.borrow_mut() = now;
+                    if reveal.get() || tabbed {
                         reveal.set(false);
                         let view = scroll.bounds();
                         let mut dy = gpui::px(0.);
@@ -1094,6 +1105,8 @@ impl SettingsPage {
                 },
             )
             .absolute()
+            .top_0()
+            .left_0()
             .size_full(),
         )
     }

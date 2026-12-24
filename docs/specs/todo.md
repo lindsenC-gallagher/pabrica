@@ -130,3 +130,4 @@ UI side built by S12 (`pabrica-ui/src/todo/`, `markdown.rs`). Wired into the she
 - **Undo toast (2026-12-22):** deleting a todo, a reminder or a link shows the undo toast (notifications spec). Undo puts the todo back under the same id, with its reminders and attachments (`trash.restore`), where it used to make a new todo. `u` and `Ctrl+Z` on the list run the newest undo toast, else undo the last promote.
 - **Link chips (2026-12-23):** a link to a row or task shows its short ref (`R11`, `T42`), looked up once with `row.get` or `task.get`. Until it is known, or when the row is gone, the chip says `row` or `task`, never a raw id. Test: `a_todo_link_to_a_row_shows_its_short_ref`.
 - **`u` undoes Done too (2026-12-24):** marking a todo done, or reopening it, shows the undo toast, so `u` and `Ctrl+Z` put it back.
+- **The cursor follows the change (2026-12-24):** a new todo is selected once the list has it, and `u` selects the todo it brought back and says "Undone".

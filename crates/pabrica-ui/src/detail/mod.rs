@@ -1254,12 +1254,22 @@ impl DetailPane {
         self.terminal.as_ref().map(|(t, _)| t)
     }
 
+    /// A review comment that waits for Fix it or Dismiss: Fix it sends the note in the box.
+    fn fix_takes_note(&self) -> bool {
+        self.task.as_ref().is_some_and(|t| {
+            let t = &t.view.task;
+            t.kind == TaskKind::TriageComment && t.status == TaskStatus::Blocked
+        })
+    }
+
     /// Shows the reply box and puts the cursor in it.
     pub fn focus_reply(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.reply_draft().is_some() {
             self.open_note(window, cx);
         } else if let Some(pr) = self.ask_pr() {
             remote::ask(&pr, None, "key", window, cx);
+        } else if self.fix_takes_note() {
+            self.open_note(window, cx);
         } else if let Some(why) = self.no_reply() {
             self.status = Some(why);
             cx.notify();

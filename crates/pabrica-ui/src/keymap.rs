@@ -279,6 +279,8 @@ pub const WORKSPACE: &str = "Workspace";
 pub const SIDEBAR: &str = "Sidebar";
 /// Key context of the notification feed.
 pub const FEED: &str = "Feed";
+/// The notifications while their filter box does not have the keys.
+pub const FEED_LIST: &str = "Feed && !Input";
 /// The detail pane with focus on the pane itself, not a text box, terminal or the Files viewer.
 pub const DETAIL: &str = "Detail && !Input && !Terminal && !FilesView";
 /// The detail pane while `v` or `V` selects.
@@ -1002,7 +1004,7 @@ pub static SHORTCUTS: &[Shortcut] = &[
     ),
     s(
         "k",
-        Some(FEED),
+        Some(FEED_LIST),
         || Box::new(SelectPrev),
         FEED_GROUP,
         "Previous notification",
@@ -1010,7 +1012,7 @@ pub static SHORTCUTS: &[Shortcut] = &[
     ),
     s(
         "j",
-        Some(FEED),
+        Some(FEED_LIST),
         || Box::new(SelectNext),
         FEED_GROUP,
         "Next notification",
@@ -1018,7 +1020,7 @@ pub static SHORTCUTS: &[Shortcut] = &[
     ),
     s(
         "l",
-        Some(FEED),
+        Some(FEED_LIST),
         || Box::new(NextTab),
         FEED_GROUP,
         "Next tab",
@@ -1026,7 +1028,7 @@ pub static SHORTCUTS: &[Shortcut] = &[
     ),
     s(
         "h",
-        Some(FEED),
+        Some(FEED_LIST),
         || Box::new(PrevTab),
         FEED_GROUP,
         "Previous tab",
@@ -1034,7 +1036,7 @@ pub static SHORTCUTS: &[Shortcut] = &[
     ),
     s(
         "]",
-        Some("Feed && !Input"),
+        Some(FEED_LIST),
         || Box::new(NextTab),
         FEED_GROUP,
         "Next tab",
@@ -1042,7 +1044,7 @@ pub static SHORTCUTS: &[Shortcut] = &[
     ),
     s(
         "[",
-        Some("Feed && !Input"),
+        Some(FEED_LIST),
         || Box::new(PrevTab),
         FEED_GROUP,
         "Previous tab",
@@ -1050,7 +1052,7 @@ pub static SHORTCUTS: &[Shortcut] = &[
     ),
     s(
         "right",
-        Some(FEED),
+        Some(FEED_LIST),
         || Box::new(NextTab),
         FEED_GROUP,
         "Next tab",
@@ -1058,7 +1060,7 @@ pub static SHORTCUTS: &[Shortcut] = &[
     ),
     s(
         "left",
-        Some(FEED),
+        Some(FEED_LIST),
         || Box::new(PrevTab),
         FEED_GROUP,
         "Previous tab",
@@ -1074,7 +1076,7 @@ pub static SHORTCUTS: &[Shortcut] = &[
     ),
     s(
         "x",
-        Some(FEED),
+        Some(FEED_LIST),
         || Box::new(DismissSelected),
         FEED_GROUP,
         "Dismiss",
@@ -1082,7 +1084,7 @@ pub static SHORTCUTS: &[Shortcut] = &[
     ),
     s(
         "s",
-        Some(FEED),
+        Some(FEED_LIST),
         || Box::new(SnoozeSelected),
         FEED_GROUP,
         "Snooze for an hour",
@@ -1090,7 +1092,7 @@ pub static SHORTCUTS: &[Shortcut] = &[
     ),
     s(
         "shift-a",
-        Some(FEED),
+        Some(FEED_LIST),
         || Box::new(MarkAllRead),
         FEED_GROUP,
         "Mark all read",
@@ -1106,7 +1108,7 @@ pub static SHORTCUTS: &[Shortcut] = &[
     ),
     s(
         "g g",
-        Some(FEED),
+        Some(FEED_LIST),
         || Box::new(SelectFirst),
         FEED_GROUP,
         "First notification",
@@ -1114,7 +1116,7 @@ pub static SHORTCUTS: &[Shortcut] = &[
     ),
     s(
         "shift-g",
-        Some(FEED),
+        Some(FEED_LIST),
         || Box::new(SelectLast),
         FEED_GROUP,
         "Last notification",
@@ -1138,7 +1140,7 @@ pub static SHORTCUTS: &[Shortcut] = &[
     ),
     s(
         "d",
-        Some("Feed && !Input"),
+        Some(FEED_LIST),
         || Box::new(HalfPageDown),
         FEED_GROUP,
         "Ten down",
@@ -1146,7 +1148,7 @@ pub static SHORTCUTS: &[Shortcut] = &[
     ),
     s(
         "u",
-        Some("Feed && !Input"),
+        Some(FEED_LIST),
         || Box::new(HalfPageUp),
         FEED_GROUP,
         "Ten up",

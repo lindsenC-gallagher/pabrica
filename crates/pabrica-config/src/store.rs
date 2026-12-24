@@ -560,12 +560,24 @@ fn unknown_key_problems(raw: &Value, typed: &Value) -> Vec<ConfigProblem> {
     let mut keys = Vec::new();
     unknown_keys(raw, typed, "", &mut keys);
     keys.into_iter()
+        .filter(|k| !is_known(raw, k))
         .map(|k| ConfigProblem {
             message: "unknown key; kept in the file but not used".into(),
             key: Some(k),
             line: None,
         })
         .collect()
+}
+
+/// A known key with its default value is left out of the typed form too. A value that fits no
+/// setting tells them apart: only an unknown key takes it.
+fn is_known(raw: &Value, key: &str) -> bool {
+    let mut odd = raw.clone();
+    let Some(v) = odd.pointer_mut(&format!("/{}", key.replace('.', "/"))) else {
+        return false;
+    };
+    *v = serde_json::json!([[[[]]]]);
+    serde_json::from_value::<Config>(odd).is_err()
 }
 
 fn unknown_keys(raw: &Value, typed: &Value, prefix: &str, out: &mut Vec<String>) {
@@ -1111,6 +1123,15 @@ mod tests {
             "{:?}",
             s.problems()
         );
+    }
+
+    #[test]
+    fn a_known_setting_with_its_default_value_is_not_unknown() {
+        let (_dir, s) = store();
+        std::fs::write(s.path(), "ui:\n  rest:\n    right: false\n  nope: false\n").unwrap();
+        assert!(s.reload());
+        let keys: Vec<_> = s.problems().into_iter().filter_map(|p| p.key).collect();
+        assert_eq!(keys, ["ui.nope"]);
     }
 
     #[test]

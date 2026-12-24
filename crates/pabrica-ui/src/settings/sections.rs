@@ -504,7 +504,7 @@ impl SettingsPage {
             div()
                 .text_sm()
                 .text_color(theme.muted_foreground)
-                .child("Local repos agents may work in. Click one to change it."),
+                .child("Local repos agents may work in. Enter or a click opens one."),
         );
         let repos = self.config.repos.clone();
         let mut list = v_flex();

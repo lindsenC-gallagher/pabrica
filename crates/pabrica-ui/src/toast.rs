@@ -807,7 +807,7 @@ pub struct Feed {
     pub(crate) cursor: usize,
     focus: FocusHandle,
     /// Words every shown notification's title or body holds; `/` focuses it.
-    filter: Entity<InputState>,
+    pub(crate) filter: Entity<InputState>,
     _filter_sub: gpui::Subscription,
     pub(crate) scroll: gpui::ScrollHandle,
 }

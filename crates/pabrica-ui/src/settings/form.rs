@@ -250,7 +250,7 @@ pub fn parse_field(kind: FieldKind, raw: &str) -> Result<Value, String> {
             let ok = s.split(' ').all(|chord| {
                 let mut parts: Vec<&str> = chord.split('-').collect();
                 let key = parts.pop().unwrap_or_default();
-                !key.is_empty()
+                is_key(key)
                     && parts
                         .iter()
                         .all(|m| matches!(*m, "ctrl" | "alt" | "shift" | "cmd" | "platform"))
@@ -772,6 +772,31 @@ pub fn covered(path: &str, patterns: &[&str]) -> bool {
     })
 }
 
+/// One character, or a key with a name. "jjj" would be a shortcut that no keyboard has.
+fn is_key(key: &str) -> bool {
+    const NAMED: [&str; 15] = [
+        "enter",
+        "escape",
+        "tab",
+        "space",
+        "backspace",
+        "delete",
+        "insert",
+        "home",
+        "end",
+        "pageup",
+        "pagedown",
+        "up",
+        "down",
+        "left",
+        "right",
+    ];
+    key.chars().count() == 1
+        || NAMED.contains(&key)
+        || (key.strip_prefix('f').and_then(|n| n.parse::<u8>().ok()))
+            .is_some_and(|n| (1..=24).contains(&n))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -912,6 +937,11 @@ mod tests {
         assert_eq!(parse_field(FieldKind::Keystroke, ""), Ok(Value::Null));
         assert!(parse_field(FieldKind::Keystroke, "hyper-k").is_err());
         assert!(parse_field(FieldKind::Keystroke, "ctrl-").is_err());
+        assert!(parse_field(FieldKind::Keystroke, "jjj").is_err());
+        assert_eq!(
+            parse_field(FieldKind::Keystroke, "alt-f4"),
+            Ok(json!("alt-f4"))
+        );
     }
 
     #[test]

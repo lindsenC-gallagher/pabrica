@@ -2201,9 +2201,10 @@ impl RestPage {
                 row = row
                     .child(div().w(px(260.0)).child(Input::new(input).small()))
                     .child(
-                        div()
-                            .text_color(theme.muted_foreground)
-                            .child(self.leave.hint("Enter stores it, Esc cancels", window)),
+                        div().text_color(theme.muted_foreground).child(
+                            self.leave
+                                .hint("Enter stores it, Esc leaves the box", window),
+                        ),
                     );
                 continue;
             }
@@ -2327,10 +2328,10 @@ impl Render for RestPage {
                 .child(div().text_sm().child("New file"))
                 .child(div().w(px(320.0)).child(Input::new(input).small()))
                 .child(
-                    div()
-                        .text_xs()
-                        .text_color(theme.muted_foreground)
-                        .child(self.leave.hint("Enter makes it, Esc cancels", window)),
+                    div().text_xs().text_color(theme.muted_foreground).child(
+                        self.leave
+                            .hint("Enter makes it, Esc leaves the box", window),
+                    ),
                 )
         });
         let secrets = self.secrets_row(window, cx);

@@ -206,8 +206,8 @@ impl DevopsPage {
         if text.is_empty() {
             return ask.input.update(cx, |s, cx| s.focus(window, cx));
         }
-        // A chat not made yet must wait for its id.
-        if ask.convo.busy && ask.convo.id().is_none() {
+        // One question at a time. The next one is kept in its box, and the card says why.
+        if ask.convo.busy {
             return;
         }
         ask.input.update(cx, |s, cx| s.set_value("", window, cx));
@@ -541,8 +541,10 @@ impl DevopsPage {
                 || (m.proposals.iter()).any(|p| p.state == pabrica_core::ProposalState::Proposed)
         });
         let note = match () {
-            () if waits => Some("Claude waits for your answer. Open it in Ask Claude."),
-            () if ask.convo.busy => Some("Claude is answering..."),
+            () if waits => Some("Claude waits for your answer. Alt+J opens it in Ask Claude."),
+            () if ask.convo.busy => {
+                Some("Claude is answering. Your next question can go after that.")
+            }
             () => None,
         };
         let card = v_flex()

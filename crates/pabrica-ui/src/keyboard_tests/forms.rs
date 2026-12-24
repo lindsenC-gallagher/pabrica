@@ -138,7 +138,10 @@ fn a_todo_i_marked_done_comes_back_and_esc_in_its_box_shows_the_keys() {
                 all.iter().filter(|t| t.todo.is_done()).count()
             };
             let before = done(cx);
-            cx.simulate_keystrokes("j x");
+            cx.simulate_keystrokes("j");
+            let title = |cx: &mut VisualTestContext| todo.read_with(cx, |t, _| t.selected_title());
+            let was = title(cx);
+            cx.simulate_keystrokes("x");
             assert_eq!(done(cx), before + 1, "{style:?}");
             let undo = match style {
                 KeymapStyle::Vim => "u",
@@ -146,6 +149,11 @@ fn a_todo_i_marked_done_comes_back_and_esc_in_its_box_shows_the_keys() {
             };
             cx.simulate_keystrokes(undo);
             assert_eq!(done(cx), before, "{style:?}");
+            // The page waits a moment before it reads the list again.
+            cx.executor()
+                .advance_clock(std::time::Duration::from_millis(200));
+            settle(cx);
+            assert_eq!(title(cx), was, "{style:?}: undo selects it again");
 
             cx.simulate_keystrokes("n escape i");
             cx.simulate_input("Buy milk");
@@ -154,6 +162,14 @@ fn a_todo_i_marked_done_comes_back_and_esc_in_its_box_shows_the_keys() {
                 text.as_deref(),
                 Some("Buy milk"),
                 "{style:?}: i types again"
+            );
+            cx.simulate_keystrokes("enter");
+            settle(cx);
+            settle(cx);
+            assert_eq!(
+                title(cx).as_deref(),
+                Some("Buy milk"),
+                "{style:?}: the new one"
             );
             cx.simulate_keystrokes("escape escape");
             assert_eq!(
@@ -192,6 +208,87 @@ fn the_row_i_open_is_still_in_view() {
                 lane.top() < px(560.) && lane.bottom() > px(300.),
                 "{style:?}: {lane:?}"
             );
+        }
+    });
+}
+
+#[test]
+fn letters_go_in_the_filter_of_the_notifications() {
+    big_stack(|| {
+        for style in STYLES {
+            let mut app = gpui::TestAppContext::single();
+            let (ws, cx) = open(&mut app);
+            cx.update(|_, cx| keymap::apply(&Default::default(), style, cx));
+            ws.update_in(cx, |w, window, cx| w.open_feed(None, window, cx));
+            settle(cx);
+            cx.simulate_keystrokes("/ x s h l j k g g");
+            let feed = ws.read_with(cx, |w, _| w.feed.clone());
+            let text = feed.read_with(cx, |f, cx| f.filter.read(cx).value().to_string());
+            assert_eq!(text, "xshljkgg", "{style:?}");
+            assert!(!super::answers::dialog_open(cx), "{style:?}: no snooze");
+        }
+    });
+}
+
+/// Tab goes past what shows, and the box with the keys must not be out of sight.
+#[test]
+fn tab_in_the_keyboard_settings_brings_the_box_into_view() {
+    big_stack(|| {
+        for style in STYLES {
+            let mut app = gpui::TestAppContext::single();
+            let (ws, cx) = open(&mut app);
+            cx.update(|_, cx| keymap::apply(&Default::default(), style, cx));
+            cx.simulate_resize(size(px(1100.), px(600.)));
+            ws.update_in(cx, |w, window, cx| {
+                w.go(
+                    pabrica_core::Route::Settings(Some("keyboard".into())),
+                    window,
+                    cx,
+                )
+            });
+            let page = ws.read_with(cx, |w, _| w.settings.clone());
+            cx.update(|window, cx| window.focus(&page.focus_handle(cx), cx));
+            settle(cx);
+            cx.simulate_keystrokes("l");
+            for _ in 0..8 {
+                super::press(cx, "tab");
+                settle(cx);
+            }
+            let y = page.read_with(cx, |s, _| s.scroll_y());
+            assert!(y < 0., "{style:?}: {y}");
+        }
+    });
+}
+
+/// The big view has the keys of the app: the menu, the key sheet and the key that opened it.
+#[test]
+fn the_apps_keys_work_in_the_big_view() {
+    big_stack(|| {
+        for style in STYLES {
+            let mut app = gpui::TestAppContext::single();
+            let (ws, cx) = open(&mut app);
+            cx.update(|_, cx| keymap::apply(&Default::default(), style, cx));
+            let row = pabrica_core::fixtures::FakeState::sample().rows[0]
+                .id
+                .clone();
+            super::open_detail(&ws, pabrica_core::EntityRef::Row(row), cx);
+            let big = |cx: &mut VisualTestContext| {
+                settle(cx);
+                cx.update(|_, cx| crate::panel::panels(cx).detail.modal)
+            };
+            cx.dispatch_action(keymap::ToggleModalDetail);
+            assert!(big(cx), "{style:?}");
+            if style == KeymapStyle::Vim {
+                cx.simulate_keystrokes("space");
+                assert!(ws.read_with(cx, |w, _| w.leader.is_some()));
+                cx.simulate_keystrokes("escape");
+                assert!(big(cx));
+            }
+            cx.simulate_keystrokes(match style {
+                KeymapStyle::Vim => "space shift-p",
+                KeymapStyle::Default => "ctrl-shift-m",
+            });
+            assert!(!big(cx), "{style:?}: the same key leaves it");
         }
     });
 }

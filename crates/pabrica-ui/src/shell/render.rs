@@ -286,7 +286,7 @@ impl Render for Workspace {
         for s in SHORTCUTS.iter().chain(vim) {
             let action = (s.action)();
             if s.context
-                .is_none_or(|c| c != keymap::SIDEBAR && c != keymap::FEED)
+                .is_none_or(|c| ![keymap::SIDEBAR, keymap::FEED, keymap::FEED_LIST].contains(&c))
             {
                 root = root.on_boxed_action(
                     action.as_ref(),
@@ -350,10 +350,11 @@ impl Render for Workspace {
                 root.flex_1()
                     .min_h_0()
                     .child(self.sidebar.clone())
-                    .child(page),
+                    .child(page)
+                    // Inside, so the app's keys work in the big view too.
+                    .children(modal_el),
             )
             .child(status)
-            .children(modal_el)
             .child(crate::toast::layer(self.toasts.clone(), px(sidebar_w)))
             .children(self.leader_menu(window, cx).map(|m| {
                 div()

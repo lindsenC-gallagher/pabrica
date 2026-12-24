@@ -246,6 +246,10 @@ pub struct TodoPage {
     done_open: bool,
     filter: String,
     prompt: Option<Prompt>,
+    /// To select once the list has it.
+    go_to: Option<TodoId>,
+    /// The last todo I marked done or deleted, which an undo selects again.
+    changed: Option<TodoId>,
     pub(crate) editor: Option<Editor>,
     /// Text sent to the engine and not saved yet, or that failed after its editor closed.
     saving: HashMap<TodoId, Saving>,
@@ -329,6 +333,8 @@ impl TodoPage {
             done_open: false,
             filter: String::new(),
             prompt: None,
+            go_to: None,
+            changed: None,
             editor: None,
             saving: HashMap::new(),
             undo: None,
@@ -359,6 +365,14 @@ impl TodoPage {
                 match result {
                     Ok(Reply::Todos(list)) => {
                         this.todos = list;
+                        // One that is new or came back is the one my next key is about.
+                        if this
+                            .go_to
+                            .as_ref()
+                            .is_some_and(|id| this.order().contains(id))
+                        {
+                            this.sel = this.go_to.take();
+                        }
                         this.normalize_sel();
                         this.error = None;
                         this.look_up_refs(cx);
@@ -417,11 +431,15 @@ impl TodoPage {
         let engine = self.engine.clone();
         let done = done.into();
         cx.spawn(async move |this, cx| {
-            let mut failed = None;
+            let (mut failed, mut made) = (None, None);
             for cmd in cmds {
-                if let Err(e) = engine.call(cmd).await {
-                    failed = Some(e.to_string());
-                    break;
+                match engine.call(cmd).await {
+                    Ok(Reply::Created { id }) => made = Some(TodoId::from(id)),
+                    Ok(_) => {}
+                    Err(e) => {
+                        failed = Some(e.to_string());
+                        break;
+                    }
                 }
             }
             let _ = this.update(cx, |this, cx| {
@@ -433,12 +451,21 @@ impl TodoPage {
                     None => {
                         this.error = None;
                         this.status = Some(done);
+                        if made.is_some() {
+                            this.go_to = made;
+                            this.refresh(cx);
+                        }
                     }
                 }
                 cx.notify();
             });
         })
         .detach();
+    }
+
+    #[cfg(test)]
+    pub(crate) fn selected_title(&self) -> Option<String> {
+        Some(self.selected()?.todo.title.clone())
     }
 
     #[cfg(test)]
@@ -529,6 +556,7 @@ impl TodoPage {
         }
         let msg = if done { "Done" } else { "Reopened" };
         let (engine, todo) = (self.engine.clone(), t.todo.id.clone());
+        self.changed = Some(todo.clone());
         crate::undo::push(
             format!("{msg}: {}", crate::undo::quoted(&t.todo.title)),
             move |cx| {
@@ -568,13 +596,16 @@ impl TodoPage {
             id: t.todo.id.clone(),
         };
         crate::undo::push_trash(label.clone(), &self.engine, item, cx);
+        self.changed = Some(t.todo.id.clone());
         self.send(vec![Command::TodoDelete { id: t.todo.id }], label, cx);
     }
 
     /// `u` and Ctrl+Z: the newest undo toast, else the last promote.
     fn undo_delete(&mut self, cx: &mut Context<Self>) {
         if crate::undo::undo_last(cx) {
-            return;
+            self.status = Some("Undone".into());
+            self.go_to = self.changed.take();
+            return cx.notify();
         }
         if let Some(UndoStep::Promoted { todo, row }) = self.undo.take() {
             self.undo_promote(todo, row, cx);
@@ -1578,7 +1609,7 @@ impl TodoPage {
                     div()
                         .text_xs()
                         .text_color(theme.muted_foreground)
-                        .child(p.leave.hint("Enter save · Esc close", window)),
+                        .child(p.leave.hint("Enter saves · Esc leaves the box", window)),
                 ),
         )
     }
