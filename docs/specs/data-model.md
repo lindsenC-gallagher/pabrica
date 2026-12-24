@@ -16,7 +16,7 @@
 ```rust
 pub struct Row {
     pub id: RowId,
-    pub kind: RowKind,            // Feature | Bug | PrReview | WorkItem | Personal
+    pub kind: RowKind,            // Feature | Bug | PrReview | WorkItem | Personal | Prompt | Pabrica
     pub title: String,
     pub body_md: String,
     pub state: RowState,          // Open | Closed

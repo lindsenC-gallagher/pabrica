@@ -45,7 +45,7 @@ flowchart TB
 | `pabrica-agents` | core | Claude session driver, context and model policy, PTY |
 | `pabrica-orchestrator` | all of the above | Engine loop, scheduler, workspaces, event-to-task wiring |
 | `pabrica-api` | core | Socket server and CLI client |
-| `pabrica-ui` | core, config (theme type) | Every GPUI view |
+| `pabrica-ui` | core, config, logs, http, timesheet, transfer, voice | Every GPUI view |
 | `src/main.rs` | all | clap CLI, starts engine + API + UI |
 
 **The engine/UI contract** is `EngineHandle` in `pabrica-core`:
@@ -57,7 +57,7 @@ impl EngineHandle {
 }
 ```
 
-The UI holds no state of its own. It sends a `Command`, gets a `Reply`, and refetches the snapshot it shows when an `Event::Changed` names something on screen. Because the handle lives in core, the UI and API streams build against a `FakeEngine` and the engine tests run headless.
+The UI holds no board state of its own. It reads files, logs and timesheets itself, through the crates in its row above. It sends a `Command`, gets a `Reply`, and refetches the snapshot it shows when an `Event::Changed` names something on screen. Because the handle lives in core, the UI and API streams build against a `FakeEngine` and the engine tests run headless.
 
 ## Data model summary
 

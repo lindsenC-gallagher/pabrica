@@ -28,6 +28,9 @@ pub(crate) use stopping::NOT_NOW;
 #[cfg(test)]
 pub(crate) use stopping::{STOP_PROMPT, STOP_WITHIN};
 
+/// The id in config of pabrica's own repo, where pabrica rows work.
+pub(crate) const PABRICA_REPO: &str = "pabrica";
+
 pub(crate) const RESUME_PROMPT: &str = "Continue where you stopped.";
 /// The title of my follow-up on a finished report until its answer comes.
 pub(super) const FOLLOW_UP_WAITS: &str = "Your follow-up, waiting for its answer";
@@ -217,6 +220,8 @@ pub struct State {
     pub pr_read: HashMap<PrRef, Timestamp>,
     /// Repos checked out in place, from config.
     pub in_place: HashSet<RepoId>,
+    /// The branch of pabrica's own repo, when config has it. Its rows work on that branch.
+    pub(crate) own_branch: Option<String>,
     /// Repos whose agents and shells run in their dev container, from config.
     pub devcontainer_repos: HashSet<RepoId>,
     /// Each pooled repo's free clones and the clone each row holds; the engine sets it before each plan.
@@ -384,6 +389,7 @@ impl State {
             compacting: HashSet::new(),
             marked_ready: Default::default(),
             in_place: HashSet::new(),
+            own_branch: None,
             devcontainer_repos: HashSet::new(),
             pools: HashMap::new(),
             agent_clones: HashMap::new(),
@@ -455,6 +461,9 @@ impl State {
             .filter(|r| r.isolation == pabrica_config::Isolation::InPlace)
             .map(|r| r.id.clone())
             .collect();
+        self.own_branch = (c.repos.iter())
+            .find(|r| r.id.0 == PABRICA_REPO)
+            .map(|r| r.default_branch.clone().unwrap_or_else(|| "main".into()));
         self.remove_folders = c.orchestrator.remove_folders;
         self.pooled = (c.repos.iter())
             .filter(|r| !r.pool.is_empty())

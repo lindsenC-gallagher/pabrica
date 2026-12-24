@@ -151,6 +151,18 @@ pub fn kind_brief(kind: TaskKind) -> Option<&'static str> {
     })
 }
 
+/// The one task of a pabrica row: the human told Ask Claude what to change in this app.
+const PABRICA_BRIEF: &str = "The human told Ask Claude about a bug or a wish in pabrica, the app you run in. \
+    Build it from start to finish by yourself: nobody plans it, reviews it or answers questions.\n\n\
+    1. Read `docs/AGENTS.md` and the spec of the part you change, and follow them. Stay on the branch you are on.\n\
+    2. Find the cause, or how the wish fits in. When more than one way would do, take the simplest one that is easy to undo, \
+    and record it with `decision.add`. Do not ask. Call `task.block` only when you cannot go on at all, such as a missing login.\n\
+    3. Change the code with a test that fails without it, and update the spec. Run the tests of what you touched, and clippy.\n\
+    4. Commit only your own files and push, as `docs/AGENTS.md` says. Other agents may have unfinished edits in the same folder: leave them alone.\n\
+    5. Never quit, restart or replace the pabrica that runs: you run inside it. Build in `target/agents`. The human gets your change with the next build.\n\
+    6. Finish with `task.complete`. The row then closes by itself, so the summary is the only record. Say in it: what was wrong or asked, \
+    what you changed and where, the commits, the tests you ran with their results, and what is left or not checked.";
+
 /// A bug's plan goes to the human, who picks an option before Fix starts.
 const BUG_PLAN: &str = "Work from the Reproduce artifact. Give a recommended fix and at least one \
     alternative, numbered Option 1, Option 2 and so on, each with its trade-offs (risk, size, \
@@ -268,6 +280,8 @@ pub fn task_prompt(
     }
     if task.kind == TaskKind::Plan && row.kind == RowKind::Prompt {
         let _ = writeln!(p, "\n{}", prompt_plan_brief(&row.id));
+    } else if task.kind == TaskKind::Develop && row.kind == RowKind::Pabrica {
+        let _ = writeln!(p, "\n{PABRICA_BRIEF}");
     } else if let Some(brief) = kind_brief(task.kind) {
         let _ = writeln!(p, "\n{brief}");
     }
@@ -676,6 +690,20 @@ mod tests {
             assert!(p.contains(s), "missing {s:?} in\n{p}");
         }
         assert!(!p.contains("Turn the research into"), "{p}");
+    }
+
+    #[test]
+    fn a_pabrica_row_is_built_with_no_questions_and_says_what_was_done() {
+        let (mut r, mut t) = (row(), task());
+        r.kind = RowKind::Pabrica;
+        t.kind = TaskKind::Develop;
+        let p = task_prompt(&r, &t, &[], &[]);
+        assert!(
+            p.contains("docs/AGENTS.md") && p.contains("Do not ask"),
+            "{p}"
+        );
+        assert!(p.contains("the summary is the only record"));
+        assert!(!p.contains("Build what the plan describes"));
     }
 
     #[test]

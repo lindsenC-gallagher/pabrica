@@ -58,6 +58,8 @@ pub fn default_pipelines() -> PipelineTemplates {
             ..PipelineStep::new(Plan)
         }],
     );
+    // No plan and no review: my word is the plan, and the row closes with its task.
+    t.0.insert(RowKind::Pabrica, seq(&[Develop]));
     t
 }
 
@@ -736,13 +738,15 @@ pub fn row_should_close(row: &Row, tasks: &[Task], pr: Option<&PrSnapshot>) -> b
     match row.kind {
         RowKind::PrReview => pr.is_some_and(PrSnapshot::is_done),
         RowKind::WorkItem => false,
-        RowKind::Feature | RowKind::Bug | RowKind::Personal | RowKind::Prompt => {
-            match (&row.pr, pr) {
-                (None, _) => has_tasks && !any_open,
-                (Some(_), Some(p)) => p.state == PrState::Merged && !any_open,
-                (Some(_), None) => false,
-            }
-        }
+        RowKind::Feature
+        | RowKind::Bug
+        | RowKind::Personal
+        | RowKind::Prompt
+        | RowKind::Pabrica => match (&row.pr, pr) {
+            (None, _) => has_tasks && !any_open,
+            (Some(_), Some(p)) => p.state == PrState::Merged && !any_open,
+            (Some(_), None) => false,
+        },
     }
 }
 
@@ -1380,6 +1384,7 @@ mod tests {
         assert_eq!(kinds(RowKind::PrReview), [PrSummary, CodeReview]);
         assert!(kinds(RowKind::WorkItem).is_empty());
         assert!(kinds(RowKind::Personal).is_empty());
+        assert_eq!(kinds(RowKind::Pabrica), [Develop]);
     }
 
     #[test]

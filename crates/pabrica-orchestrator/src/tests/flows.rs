@@ -54,6 +54,76 @@ async fn a_feature_runs_research_to_human_review_unattended() {
 }
 
 #[tokio::test]
+async fn a_pabrica_row_is_one_dev_task_on_main_and_closes_with_its_record() {
+    let mut cfg = config();
+    cfg.repos[0].id = "pabrica".into();
+    let h = H::with(Arc::new(MemoryStore::new()), LiveDriver::default(), cfg);
+    let mut new = NewRow::new(RowKind::Pabrica, "The Copy button does nothing");
+    new.body_md = "copy does nothing on the pod page".into();
+    let Reply::Created { id } = h.call(Command::RowCreate(new)).await else {
+        panic!("no row")
+    };
+    h.sessions(1).await;
+    let task = h.task(&h.driver.task_of(0)).await;
+    assert_eq!(task.kind, TaskKind::Develop);
+    let prompt = h.driver.spec(0).prompt;
+    assert!(
+        prompt.contains("copy does nothing on the pod page"),
+        "{prompt}"
+    );
+    let row = h.board().await.rows[0].row.clone();
+    assert_eq!(row.repo, Some("pabrica".into()));
+    assert_eq!(row.branch.as_deref(), Some("main"));
+
+    let report = |summary: &str| Command::TaskComplete {
+        id: task.id.clone(),
+        summary: summary.into(),
+        artifacts: vec![],
+        verdict: None,
+    };
+    assert!(
+        h.engine.call(report(" ")).await.is_err(),
+        "it has no record"
+    );
+    h.call(report("The button had no handler. Fixed in abc123."))
+        .await;
+    h.driver.emit(0, AgentEvent::Exited { code: Some(0) });
+    let detail = || async {
+        match h
+            .call(Command::RowGet {
+                id: RowId(id.clone()),
+            })
+            .await
+        {
+            Reply::Row(d) => *d,
+            r => panic!("{r:?}"),
+        }
+    };
+    h.until(|| async { !detail().await.view.row.is_open() })
+        .await;
+    let d = detail().await;
+    assert_eq!(d.view.tasks.len(), 1, "no review and nothing for me");
+    let Reply::Task(t) = h
+        .call(Command::TaskGet {
+            id: task.id.clone(),
+        })
+        .await
+    else {
+        panic!("no task")
+    };
+    let kept = |a: &Artifact| a.content_md.contains("Fixed in abc123");
+    assert!(t.artifacts.iter().any(kept), "{:?}", t.artifacts);
+}
+
+#[tokio::test]
+async fn a_pabrica_row_needs_its_repo_in_config() {
+    let h = H::new();
+    let new = NewRow::new(RowKind::Pabrica, "A wish");
+    let e = h.engine.call(Command::RowCreate(new)).await.unwrap_err();
+    assert!(e.message.contains("Repositories"), "{e:?}");
+}
+
+#[tokio::test]
 async fn a_prompt_row_plans_its_own_tasks_then_the_agents_run_them() {
     let h = H::new();
     let mut new = NewRow::new(RowKind::Prompt, "Add a CSV export");

@@ -146,7 +146,7 @@ pub enum KindSlot {
     Cyan,
     /// Plain text colour: the theme has no fifth hue that is not red or green.
     Foreground,
-    /// Muted text colour: a Prompt row, which is Claude's plan rather than my own kind of work.
+    /// Muted text colour: a Prompt or pabrica row, which is work I handed to Claude in a chat.
     Muted,
 }
 
@@ -171,7 +171,7 @@ pub fn kind_slot(kind: RowKind) -> KindSlot {
         RowKind::PrReview => KindSlot::Magenta,
         RowKind::WorkItem => KindSlot::Cyan,
         RowKind::Personal => KindSlot::Foreground,
-        RowKind::Prompt => KindSlot::Muted,
+        RowKind::Prompt | RowKind::Pabrica => KindSlot::Muted,
     }
 }
 
@@ -616,7 +616,8 @@ mod tests {
     fn every_row_kind_has_its_own_readable_colour_apart_from_red_and_green() {
         let slots: std::collections::HashSet<KindSlot> =
             RowKind::ALL.into_iter().map(kind_slot).collect();
-        assert_eq!(slots.len(), RowKind::ALL.len(), "one colour per kind");
+        // A pabrica row has the colour of a Prompt row: both come from Ask Claude.
+        assert_eq!(slots.len(), RowKind::ALL.len() - 1, "one colour per kind");
         for appearance in [Appearance::Dark, Appearance::Light] {
             let t = builtin(appearance);
             let bg = parts(&t.colors.background).unwrap();

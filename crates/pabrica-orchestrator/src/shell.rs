@@ -5,11 +5,14 @@
 /// Approval depends on this, so anything it cannot read plainly (redirects, substitution,
 /// escapes, background jobs, unknown commands) is not a read.
 pub fn is_read_only(command: &str) -> bool {
+    is_plain(command)
+        && segments(command).is_some_and(|s| !s.is_empty() && s.iter().all(|w| is_read(w)))
+}
+
+/// No redirect, substitution, escape or second line: `segments` reads the rest as the shell does.
+pub(crate) fn is_plain(command: &str) -> bool {
     const META: &[char] = &['`', '$', '(', ')', '<', '>', '\\', '{', '}', '!', '\0'];
-    if command.contains(META) || command.chars().any(|c| c.is_control()) {
-        return false;
-    }
-    segments(command).is_some_and(|s| !s.is_empty() && s.iter().all(|w| is_read(w)))
+    !command.contains(META) && !command.chars().any(|c| c.is_control())
 }
 
 /// A read chain whose every word stays inside `cwd`: no `~`, `%VAR%`, `..` out of it,
@@ -154,7 +157,7 @@ fn names_a_program(list: &str) -> bool {
     false
 }
 
-fn is_read(words: &[String]) -> bool {
+pub(crate) fn is_read(words: &[String]) -> bool {
     let Some((cmd, args)) = words.split_first() else {
         return false;
     };

@@ -112,7 +112,7 @@ pub fn kind_entries() -> Vec<(Option<RowKind>, String)> {
     let mut out = vec![(None, "All".to_owned())];
     out.extend(RowKind::ALL.into_iter().map(|k| {
         let name = match k {
-            RowKind::Personal => k.label().to_owned(),
+            RowKind::Personal | RowKind::Pabrica => k.label().to_owned(),
             _ => format!("{}s", k.label()),
         };
         (Some(k), name)

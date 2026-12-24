@@ -56,7 +56,7 @@ impl Core {
                 model: crate::chat::chat_model(&cfg.agents.chat_model),
                 effort: cfg.agents.chat_effort.map(|e| e.as_str().to_owned()),
                 prompt: l.prompt,
-                system_append: crate::chat::system_prompt(),
+                system_append: crate::chat::system_prompt(&crate::clones::list(&cfg)),
                 permission_mode: PermissionMode::Default,
                 untrusted: false,
                 skill_plugin: None,

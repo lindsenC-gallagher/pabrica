@@ -25,7 +25,8 @@ fn sample_covers_every_row_kind_and_task_status() {
     let b = board(&h, BoardFilter::default());
     assert!(b.rows.len() >= 5);
     let kinds: BTreeSet<RowKind> = b.rows.iter().map(|r| r.row.kind).collect();
-    assert_eq!(kinds.len(), RowKind::ALL.len());
+    // No pabrica row: on screen it looks like the Prompt row.
+    assert_eq!(kinds.len(), RowKind::ALL.len() - 1);
     for status in TaskStatus::ALL {
         assert!(
             b.rows.iter().any(|r| r.tasks_in(status).next().is_some()),

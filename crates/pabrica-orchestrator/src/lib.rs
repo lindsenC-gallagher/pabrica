@@ -9,6 +9,7 @@ mod autostart;
 pub mod backup;
 mod chat;
 mod clock;
+mod clones;
 mod connect;
 pub mod demo;
 mod devops;

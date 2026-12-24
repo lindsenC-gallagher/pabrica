@@ -282,3 +282,31 @@ Hold Space to ask Claude out loud. Each question opens a new Ask Claude chat.
 - `pabrica-voice` holds the parts with no window: `PushToTalk` (hold timing), `Recording` (cpal capture), `for_whisper` (16 kHz mono), `Download` and `fetch_model`, `Transcriber` (whisper-rs), `Speaker` (tts) and `first_sentence`.
 - `pabrica-ui/src/voice.rs` holds the `Voice` entity. The shell's key interceptor gives it every key before the leader menu; the window root's key-up listener ends the recording.
 - Speech to text needs the `voice` cargo feature. `pwsh scripts/cargo-voice.ps1 build` turns it on when CMake, LLVM and Visual Studio's C++ tools are installed (`docs/plans/microphone.md`, "Built"). Without the feature, the rest works and Settings says what is missing.
+
+## Research in my own clones (2026-12-24)
+
+The user: "when i ask claude and it involves research on repos, prefer using the clone in C:\\Dev. Pull latest main always." Code: `pabrica-orchestrator/src/clones.rs`.
+
+- **What the chat is told:** `clones::brief` lists the folder and main branch of every repo in Settings, Repositories. The chat reads there instead of on GitHub, and gets the latest code first: `git -C <path> fetch origin`, then `git -C <path> pull --ff-only`.
+- **Someone works in the clone:** on another branch, or when git refuses the pull, the chat changes nothing there. It reads `origin/<branch>` with `git grep` and `git show`.
+- **The main branch** comes from `default_branch`, else from `refs/remotes/origin/HEAD` in the clone, else `main`.
+- **No card for these** (`clones::allows`): Read, Grep and Glob inside a listed clone. One `git -C <clone>` command that reads, fetches from `origin`, or runs `pull --ff-only` on the main branch.
+- **Still a card:** any other command, two commands in one call, `.env` files, the `.git` folder, a link that points outside the clone, and a clone whose own git settings start a program. The rules on TFS come first.
+- **pabrica itself** is never pulled. Agents commit in that folder, so it always has the latest code.
+- **Pool clones** are not listed, as each one is the work of some row.
+
+## Improve pabrica from a chat (2026-12-24)
+
+The user: "allow self improvement via ask claude. i tell you bug or feature i want and it can fix it (add a new row called pabrica for it)".
+
+1. You tell Ask Claude about a bug or a wish in pabrica.
+2. It asks to create a `pabrica` row with your words, what is on your screen and what it found. This is one card, the same as for any new row.
+3. The row has one task, Develop. There is no research, plan, decision, review or human review.
+4. The agent builds it in the pabrica folder on the main branch, tests it, commits and pushes, as `docs/AGENTS.md` says (`PABRICA_BRIEF` in `pabrica-agents/src/prompt.rs`).
+5. It reports with `task.complete`. The summary is kept as the Summary of the task: what was wrong, what changed, the commits and the tests. A report with an empty summary is refused.
+6. The row closes by itself. You get the change with the next build of the app.
+
+- **Needs the repo:** a repo with the id `pabrica` in Settings, Repositories. Without it, the chat is not told about these rows and `row.create` says what is missing.
+- **When the agent cannot go on,** such as with a missing login, it blocks its task, and the row waits for you as any other.
+- **One at a time:** the repo is `in_place`, so the scheduler runs one of these rows at a time.
+- **The card is kept on purpose.** An agent here can push code to the app you run, so text the chat reads in a PR or a file must not be able to start one.

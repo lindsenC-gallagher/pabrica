@@ -4,7 +4,19 @@ use super::*;
 const WATCH_CLOSED_DAYS: i64 = 30;
 
 impl State {
+    /// A pabrica row works in pabrica's own repo, so that must be in config.
+    pub(super) fn check_new_row(&self, new: &NewRow) -> Result<(), EngineError> {
+        if new.kind == RowKind::Pabrica && self.own_branch.is_none() {
+            return Err(EngineError::new(
+                ErrorCode::InvalidParams,
+                "add pabrica's own repo to Settings, Repositories, with the id `pabrica`",
+            ));
+        }
+        Ok(())
+    }
+
     pub fn create_row(&mut self, new: NewRow, now: Timestamp) -> RowId {
+        let own = new.kind == RowKind::Pabrica;
         let rank = match &new.before {
             Some(b) => self.rows.iter().find(|r| &r.id == b).map_or(0, |r| r.rank),
             None => self.rows.iter().map(|r| r.rank).max().unwrap_or(0) + 1,
@@ -36,8 +48,15 @@ impl State {
             yolo: new.yolo && new.kind.takes_yolo(),
             parent: new.parent,
             depends_on: new.depends_on,
-            repo: new.repo,
-            branch: pr_branch(new.kind, pr.as_ref().and_then(|p| self.pr_snapshot(p))),
+            repo: if own {
+                Some(PABRICA_REPO.into())
+            } else {
+                new.repo
+            },
+            branch: match own {
+                true => self.own_branch.clone(),
+                false => pr_branch(new.kind, pr.as_ref().and_then(|p| self.pr_snapshot(p))),
+            },
             pr,
             work_item,
             agent: None,

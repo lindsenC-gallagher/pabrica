@@ -16,9 +16,12 @@ impl State {
         Ok(match cmd {
             BoardGet { filter } => Reply::Board(self.source().snapshot(&filter)),
             RowGet { id } => Reply::Row(Box::new(self.row_detail(&id)?)),
-            RowCreate(new) => Reply::Created {
-                id: self.create_row(new, now).0,
-            },
+            RowCreate(new) => {
+                self.check_new_row(&new)?;
+                Reply::Created {
+                    id: self.create_row(new, now).0,
+                }
+            }
             RowUpdate { id, patch } => {
                 let i = self.row_index(&id)?;
                 if patch.yolo == Some(true)
@@ -212,6 +215,14 @@ impl State {
                 // Check first: a refused report pushes nothing and adds no artifacts.
                 transition(&task, TaskStatus::Closed, done.clone())?;
                 let row_id = task.row_id.clone();
+                // Its row closes with it, so the summary is the only record of what was done.
+                let own = self.row(&row_id).is_ok_and(|r| r.kind == RowKind::Pabrica);
+                if own && task.kind == TaskKind::Develop && summary.trim().is_empty() {
+                    return Err(EngineError::new(
+                        ErrorCode::InvalidParams,
+                        "say in `summary` what was done: the row closes now, and this is its record",
+                    ));
+                }
                 // Every phase that may commit pushes, so the branch on origin stays current.
                 let pushes =
                     pushes_after(task.kind) && self.row(&row_id).is_ok_and(|r| r.repo.is_some());

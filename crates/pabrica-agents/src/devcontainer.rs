@@ -67,13 +67,12 @@ pub async fn attach(folder: &Path) -> Result<Container, AgentError> {
         Some(id) => id,
         None => {
             devcontainer(&["up", "--workspace-folder", &path_arg(folder)]).await?;
-            let id = find_container(folder).await?.ok_or_else(|| {
+            find_container(folder).await?.ok_or_else(|| {
                 AgentError::Other(format!(
                     "devcontainer up ran, but no container is labelled with {}",
                     folder.display()
                 ))
-            })?;
-            id
+            })?
         }
     };
     let c = Container { id, user, workdir };

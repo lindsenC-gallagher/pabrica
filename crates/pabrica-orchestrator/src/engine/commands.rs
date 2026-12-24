@@ -586,7 +586,12 @@ impl Core {
         let Some((method, params)) = call else {
             let cwd = self.deps.options.data_dir.join("chat");
             let hosts = tfs_routes::hosts(&self.deps.config.current());
-            return tfs_routes::rule(tool, input, &cwd, &hosts);
+            let ruling = tfs_routes::rule(tool, input, &cwd, &hosts);
+            let clones = crate::clones::list(&self.deps.config.current());
+            return match ruling {
+                Ruling::Usual if crate::clones::allows(tool, input, &clones) => Ruling::Allow,
+                r => r,
+            };
         };
         let c = Command::from_method(&method, params).ok();
         let c = c.and_then(|c| self.state.resolve_short_refs(c).ok());
