@@ -129,9 +129,21 @@ fn settle(cx: &mut VisualTestContext) {
     cx.update(|window, cx| window.draw(cx).clear(cx));
 }
 
+/// The engine answers on its own thread, so a busy PC needs more than `settle` waits.
+fn until(what: &str, cx: &mut VisualTestContext, is: impl Fn(&mut VisualTestContext) -> bool) {
+    let start = std::time::Instant::now();
+    while !is(cx) {
+        assert!(start.elapsed().as_secs() < 30, "{what}");
+        settle(cx);
+    }
+}
+
 fn load(page: &Entity<DevopsPage>, cx: &mut VisualTestContext) {
     page.update(cx, |p, cx| p.load_incidents(cx));
     settle(cx);
+    until("the list is read", cx, |cx| {
+        page.read_with(cx, |p, _| !p.incidents_busy)
+    });
 }
 
 fn press(keys: &str, cx: &mut VisualTestContext) {
@@ -295,12 +307,14 @@ fn the_selection_is_kept_until_the_answer_and_a_second_press_sends_nothing() {
         pager.lock().unwrap().waits = true;
         press("ctrl-shift-r", cx);
         press("alt-r", cx);
+        until("it is sent", cx, |_| !sent(pager).is_empty());
         assert_eq!(picked(page, cx).as_deref(), Some("Q1"));
         press("ctrl-shift-a", cx);
-        assert_eq!(sent(pager), [("Q1".to_owned(), Resolved)]);
         pager.lock().unwrap().waits = false;
-        settle(cx);
-        assert_eq!(picked(page, cx), None);
+        until("the answer clears the selection", cx, |cx| {
+            picked(page, cx).is_none()
+        });
+        assert_eq!(sent(pager), [("Q1".to_owned(), Resolved)]);
     });
 }
 
