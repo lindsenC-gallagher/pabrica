@@ -364,6 +364,9 @@ fn grid(this: &BoardView, cx: &mut Context<BoardView>) -> impl IntoElement {
                     .on_action(cx.listener(|this, _: &StartTask, _, cx| this.start_task(cx)))
                     .on_action(cx.listener(|this, _: &Reassign, _, cx| this.reassign(cx)))
                     .on_action(
+                        cx.listener(|this, _: &ToggleYolo, _, cx| this.toggle_yolo(None, cx)),
+                    )
+                    .on_action(
                         cx.listener(|this, _: &ToggleHold, w, cx| this.toggle_hold(None, w, cx)),
                     )
                     .on_action(cx.listener(|this, _: &SplitRow, _, cx| this.split(cx)))
@@ -1149,11 +1152,12 @@ fn row_header(
         chips = chips.child(
             chip(text, color)
                 .bg(fill)
+                .children(selected.then(yolo_key))
                 .id(("yolo", index))
                 .cursor_pointer()
                 .on_click(cx.listener(move |this, _, _, cx| {
                     cx.stop_propagation();
-                    this.toggle_yolo(rid.clone(), cx)
+                    this.toggle_yolo(Some(rid.clone()), cx)
                 })),
         );
     }
@@ -1576,6 +1580,15 @@ pub(crate) fn yolo_chip(on: bool, theme: &gpui_component::Theme) -> (&'static st
     } else {
         ("YOLO off", theme.muted_foreground)
     }
+}
+
+/// The key on the YOLO chip of the row it acts on.
+pub(crate) fn yolo_key() -> impl IntoElement {
+    let hint = crate::keymap::key_hint("Ctrl+Alt+Y");
+    div()
+        .debug_selector(|| "yolo-key".into())
+        .ml_1()
+        .child(hint)
 }
 
 /// The small muted `R7` / `T42` I use to name a row or task in chat.

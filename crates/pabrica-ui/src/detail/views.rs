@@ -231,6 +231,7 @@ pub(super) fn header(pane: &DetailPane, cx: &mut Context<DetailPane>) -> impl In
                 chip(text, color)
                     .bg(fill)
                     .mt_1()
+                    .child(crate::board::yolo_key())
                     .debug_selector(|| "detail-yolo-chip".into())
                     .id("detail-yolo")
                     .cursor_pointer()

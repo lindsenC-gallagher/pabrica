@@ -211,6 +211,8 @@ fn every_action_is_marked_for_the_api_or_the_window() {
         "board::SplitRow",
         "board::StartTask",
         "board::ToggleHold",
+        "board::ToggleYolo",
+        "detail::ToggleYolo",
         "board::UpdateBranch",
         "caret::Yank",
         "caret::WordEnd",

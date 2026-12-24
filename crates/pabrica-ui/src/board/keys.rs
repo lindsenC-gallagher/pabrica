@@ -19,6 +19,7 @@ gpui::actions!(
         StartTask,
         Reassign,
         ToggleHold,
+        ToggleYolo,
         SplitRow,
         MoveRowUp,
         MoveRowDown,
@@ -91,6 +92,8 @@ pub fn bind(cx: &mut App) {
         KeyBinding::new("s", StartTask, b),
         KeyBinding::new("a", Reassign, b),
         KeyBinding::new("shift-h", ToggleHold, b),
+        // No plain letter: it lets agents act without asking.
+        KeyBinding::new("ctrl-alt-y", ToggleYolo, b),
         KeyBinding::new("shift-s", SplitRow, b),
         KeyBinding::new("alt-up", MoveRowUp, b),
         KeyBinding::new("alt-k", MoveRowUp, b),

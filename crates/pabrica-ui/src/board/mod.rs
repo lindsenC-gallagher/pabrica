@@ -6,7 +6,7 @@ mod new_row;
 mod new_task;
 mod view;
 
-pub(crate) use view::{status_bar, yolo_chip};
+pub(crate) use view::{status_bar, yolo_chip, yolo_key};
 
 use std::collections::{HashMap, HashSet};
 use std::time::{Duration, Instant};
@@ -1368,9 +1368,13 @@ impl BoardView {
         .detach();
     }
 
-    /// YOLO on or off for a feature or bug row (U9).
-    fn toggle_yolo(&mut self, id: RowId, cx: &mut Context<Self>) {
-        let Some(yolo) = self.row_view(&id).map(|r| !r.row.yolo) else {
+    /// YOLO on or off for a feature or bug row (U9): the one given, else the selected one.
+    fn toggle_yolo(&mut self, row: Option<RowId>, cx: &mut Context<Self>) {
+        let Some(id) = row.or_else(|| self.selected_row()) else {
+            return;
+        };
+        let takes = self.row_view(&id).filter(|r| r.row.kind.takes_yolo());
+        let Some(yolo) = takes.map(|r| !r.row.yolo) else {
             return;
         };
         let patch = RowPatch {

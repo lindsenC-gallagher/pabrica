@@ -361,6 +361,55 @@ fn ctrl_shift_t_hands_a_session_back_from_inside_its_terminal() {
     });
 }
 
+#[test]
+fn ctrl_alt_y_turns_yolo_on_and_off_on_the_board_and_in_the_row_pane() {
+    big_stack(|| {
+        for style in STYLES {
+            for (pane, was) in [(false, false), (false, true), (true, false), (true, true)] {
+                let mut state = FakeState::sample();
+                for r in &mut state.rows {
+                    r.yolo = was && r.kind.takes_yolo();
+                }
+                let takes = |yes: bool| {
+                    let r = state.rows.iter().find(|r| r.kind.takes_yolo() == yes);
+                    r.unwrap().id.clone()
+                };
+                let (row, other) = (takes(true), takes(false));
+                let (engine, seen) = tapped(state);
+                let mut app = gpui::TestAppContext::single();
+                let (ws, cx) = open_on(&mut app, engine);
+                cx.update(|_, cx| keymap::apply(&Default::default(), style, cx));
+                let mut press = |id: &pabrica_core::RowId, keys: &str| {
+                    if pane {
+                        open_detail(&ws, EntityRef::Row(id.clone()), cx);
+                    } else {
+                        let board = ws.read_with(cx, |w, _| w.board.clone());
+                        board.update(cx, |b, cx| b.select_entity(&EntityRef::Row(id.clone()), cx));
+                        cx.update(|window, cx| window.focus(&board.focus_handle(cx), cx));
+                    }
+                    settle(cx);
+                    cx.update(|window, cx| window.draw(cx).clear(cx));
+                    let shown = cx.debug_bounds("yolo-key").is_some();
+                    seen.lock().unwrap().clear();
+                    cx.simulate_keystrokes(keys);
+                    settle(cx);
+                    let sent = seen.lock().unwrap().join("\n");
+                    let set = |on| sent.contains(&format!("\"yolo\":{on}"));
+                    (shown, set(true), set(false))
+                };
+                let at = format!("{style:?}, pane {pane}");
+                assert_eq!(
+                    press(&row, "y"),
+                    (true, false, false),
+                    "{at}: a plain letter"
+                );
+                assert_eq!(press(&row, "ctrl-alt-y"), (true, !was, was), "{at}");
+                assert_eq!(press(&other, "ctrl-alt-y"), (false, false, false), "{at}");
+            }
+        }
+    });
+}
+
 /// The pane has the keys (vim's normal mode), and then a text box has them (insert mode).
 #[test]
 fn a_and_b_answer_my_reply_from_the_pane_and_are_text_in_a_box() {

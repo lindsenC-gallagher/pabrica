@@ -254,7 +254,8 @@ pub mod detail {
             Translations,
             DraftComment,
             DraftReply,
-            DropNote
+            DropNote,
+            ToggleYolo
         ]
     );
 }
@@ -1288,6 +1289,15 @@ pub static SHORTCUTS: &[Shortcut] = &[
         || Box::new(detail::PrevThread),
         DETAIL_GROUP,
         "PR tab: back to this open review thread, or the one before",
+        false,
+    ),
+    // No plain letter: it lets agents act without asking.
+    s(
+        "ctrl-alt-y",
+        Some(DETAIL),
+        || Box::new(detail::ToggleYolo),
+        DETAIL_GROUP,
+        "Row: YOLO on or off",
         false,
     ),
     s(

@@ -66,6 +66,12 @@ pub(super) fn bind(pane: Stateful<Div>, cx: &mut Context<DetailPane>) -> Statefu
         }))
         .on_action(cx.listener(|p, _: &k::DraftComment, w, cx| p.draft_comment(w, cx)))
         .on_action(cx.listener(|p, _: &k::DraftReply, w, cx| p.draft_reply(w, cx)))
+        .on_action(cx.listener(|p, _: &k::ToggleYolo, _, cx| {
+            // Only where its chip shows.
+            if matches!(p.target, DetailTarget::Row(_)) {
+                p.toggle_yolo(cx)
+            }
+        }))
         .on_action(cx.listener(|p, _: &k::DropNote, _, cx| {
             let waits = p.task.as_ref().is_some_and(|t| t.note_waits.is_some());
             let say = "Read the note, then press the key again";
