@@ -8,9 +8,9 @@ Ideas and leftovers we agreed to park. Newest first.
   - **Speed, no swap:** draw the file tree with `uniform_list`. It draws up to 5,000 rows each time now. The pod log draws up to 3,000 lines and can use gpui `list`.
   - **Keep ours:** the sidebar, toasts, side panels, snooze picker, settings rows and the diff view. The kit has no vim cursor, pins, saved widths or folding for them.
 
-- **Files tab: unsaved text whose folder is gone can only be reached by quitting (2026-12-23).** No Files tab can open a file in a folder that does not exist, so the bar with Use it and Delete never shows. Only the quit question offers Copy and Delete. Give such text a place of its own, for example on the row or in a list of unsaved text.
+- **Files tab: unsaved text whose folder is gone can only be reached by quitting (2026-12-23).** No Files tab can open a file in a folder that does not exist, so the bar with Use it and Delete never shows. Only the quit question offers Copy and Delete. Give such text a place of its own, for example on the row or in a list of unsaved text. **Done (2026-12-24, e2a46a6).** `Ctrl+Alt+U`, or `Space U` in vim style, lists it.
 
-- **Files tab: a worktree can be removed while it has unsaved text (2026-12-23).** The check before the removal looks only at git, so it does not see text that is not saved yet. The text is kept, and quitting offers to copy it, but it can no longer be saved to its file. Let the check ask the window first.
+- **Files tab: a worktree can be removed while it has unsaved text (2026-12-23).** The check before the removal looks only at git, so it does not see text that is not saved yet. The text is kept, and quitting offers to copy it, but it can no longer be saved to its file. Let the check ask the window first. **Done (2026-12-24, 016eeed, 4da7901).**
 
 - **REST: secrets under 6 characters are not hidden in a response (2026-12-23).** Hiding a short one would also hide ordinary text that happens to match. Decide whether to hide them anyway, or to warn when one is stored. **Done (2026-12-24, f7acd46):** it warns when one is stored.
 
@@ -39,7 +39,7 @@ Ideas and leftovers we agreed to park. Newest first.
   - **Toolbar:** an Ask Claude button on every web tab. On a PR, also one that opens the PR pane beside the page.
   - **PR pane beside the page:** Summarise, Review, findings with Draft comment, summary page, Specs, Check description, Check work item, author and verdict pills, warnings. Use the pane we have. Do not build a second one.
   - **Later, on the page itself:** buttons and marks on review threads and files, as gh-plus draws them.
-  - **Left (2026-12-23):** only the buttons and marks on the page itself. The Ask Claude button and the PR pane beside the page are in.
+  - **Left (2026-12-23):** only the buttons and marks on the page itself. The Ask Claude button and the PR pane beside the page are in. **Done (2026-12-24, 6367246).** Tested on a copy of the page, still to be checked on github.com.
 
 - **PRs page: grey out drafts (2026-12-23).** **Done (2026-12-23).** GitHub's own draft icon decides, so every draft with the icon is grey. "drafts in pr page i want to to be greyed out (the bg and the text)". The whole row of a draft PR gets a grey background and grey text, in the light and dark theme. The text must still be readable.
 
@@ -323,31 +323,31 @@ Ideas and leftovers we agreed to park. Newest first.
 
 - **Built-in code editor (2026-12-18).** Read a PR's source inside pabrica while reviewing. Done: the Files tab tree and highlighting (2026-12-19); TypeScript go to definition, references and hover; editing on trusted rows with Ctrl+S; a small vim mode behind `ui.editor.vim` (2026-12-20). Left: (1) try it against a real `typescript-language-server`, which is not installed on the build PC; (2) the other servers (`csharp-ls`, `clangd`, `yaml-language-server`), each with the same untrusted-row rule; (3) UTF-16 columns for lines with emoji (the kit counts characters); (4) more vim: counts (`5j`), visual mode, `cw`/`ciw`, `/` search, `.` repeat, **all done (2026-12-21)**, see board.md; `?` search, `e`, `*` and visual `.` are not built; (5) asking before the row detail closes with unsaved edits (today they are kept as a draft, E6). Reuse checked (E1-E4 in DECISIONS): gpui-component's LSP hooks are used; Zed's crates and `modalkit` do not fit. **More (2026-12-22):** (3) is done: positions sent to and from the server count UTF-16 units. `?`, `e` and `*` are done too. (5) is skipped for now: the draft already keeps the edits, and asking on close needs the shell to wait on the Files tab. Left: (1), (2), visual `.`, and (5). **More (2026-12-22):** (1) and (2) are done: the engine runs tsgo, `csharp-ls`, `clangd`, `yaml-language-server` and `ruby-lsp`/`solargraph`, each refused on untrusted rows. Left: visual `.` and (5). **On (5):** quitting now asks when text is unsaved (2026-12-23). Only a question when the row detail closes is missing.
 
-- **A reopened PR of someone else has no row (2026-12-23, from a review).** When someone else's PR is closed, its review row closes. If the author opens the PR again, no row comes back unless the host asks for my review again. Decide whether to open the old row again or make a new one.
+- **A reopened PR of someone else has no row (2026-12-23, from a review).** When someone else's PR is closed, its review row closes. If the author opens the PR again, no row comes back unless the host asks for my review again. Decide whether to open the old row again or make a new one. **Done (2026-12-24, c4f45ac).** The old row opens again, unless you closed it yourself.
 
 - **Small things left from the demo walk (2026-12-23, from a walk through every page in both key styles).** The shot names are files in the walk's `shots` folder. The larger ones of that walk are fixed.
-  - **Stale messages:** the pane still says "Allowed" or "Conflict" after the state moved on (wp2-n, xc2). A Merge question stays open after the PR was merged elsewhere (xc2).
+  - **Stale messages:** the pane still says "Allowed" or "Conflict" after the state moved on (wp2-n, xc2). A Merge question stays open after the PR was merged elsewhere (xc2). **Done (2026-12-24, fe16e19).**
   - **REST Discard** says the wrong thing for a file that was deleted outside pabrica (vr8-wide). **Done (2026-12-24, f7acd46).**
-  - **Counts:** the Board badge counts tasks, and "Blocked on me" counts rows (42-later-n).
-  - **"Syncing 2 work items"** shows nearly all the time, and takes room from the footer's keys (vm6-note).
+  - **Counts:** the Board badge counts tasks, and "Blocked on me" counts rows (42-later-n). **Done (2026-12-24, fe16e19).**
+  - **"Syncing 2 work items"** shows nearly all the time, and takes room from the footer's keys (vm6-note). **Done (2026-12-24, fe16e19).**
   - **Cut placeholders:** the Todo editor and the pods filter (73-edittodo, 03-Devops-s).
   - **Board at 1100 x 600:** the sidebar hides the queue, the agents and the notification icons (02-board-s). With a pane open the filter toolbar is about 185 px high (10-row1-s).
   - **New row** opens with the keys on Kind, not Title (wx1).
-  - **Files:** `:q` does nothing and says nothing (vf3c), and the toolbar buttons show no keys (81-long).
+  - **Files:** `:q` does nothing and says nothing (vf3c), and the toolbar buttons show no keys (81-long). **Done (2026-12-24, f639d95).**
   - **`Space n P`** with the feed closed changes the pin and shows nothing (vn2-pin).
   - **Post reply** also resolves the thread, and only a tooltip says so (46-postreply).
   - **Raw names** on artifacts: "ReviewReport: Comment verdict", "Summary: Summary" (45-triage-n).
   - **A stray highlight band** behind the chips on Overview and Session (13-row3).
-  - **`G` and `g g` on the board** do not jump to the last and first row, as they do in every list: `g` is the graveyard there. Decide whether vim style should move the graveyard to `Space w g` only.
+  - **`G` and `g g` on the board** do not jump to the last and first row, as they do in every list: `g` is the graveyard there. Decide whether vim style should move the graveyard to `Space w g` only. **Done (2026-12-24, fe16e19).** The graveyard is on `Space w g` in vim style.
   - **One waiting toast** keeps its card until you close it, so it can still cover cards. Two or more fold into the status bar.
-- **Reorder todos by dragging (2026-12-23).** Todos cannot be dragged to another place in their list. Rows, cards and pins can.
+- **Reorder todos by dragging (2026-12-23).** Todos cannot be dragged to another place in their list. Rows, cards and pins can. **Done (2026-12-24, 67e0ae3).** Also `Alt+J` and `Alt+K`.
 - **A pipeline that begins with a pabrica step (2026-12-23).** When the very first step is one pabrica runs itself, such as Raise draft PR, it can start before "Start at" closes the earlier steps. The default pipelines are not affected. Close the earlier steps before the first settle (`State::start_at` in `pipeline.rs`). **Done (2026-12-24, b718650).**
 
 ## Put off on 2026-12-23, to keep to one or two features at a time
 
-- **Memory as a percentage.** Of the limit, or of the node without one, like CPU. Hovering a chart line shows the raw usage too, for memory and CPU ("62 %, 1.2 of 2 GiB"). The user asked for this.
-- **Buttons for a Fill in TFS draft.** A bug row with a work item waits for ever, because the window has no way to approve the draft. Write to Azure DevOps, Send back and Discard. The approval has to send the id of the draft on screen as `note`, so a newer draft is never written unread.
+- **Memory as a percentage.** Of the limit, or of the node without one, like CPU. Hovering a chart line shows the raw usage too, for memory and CPU ("62 %, 1.2 of 2 GiB"). The user asked for this. **Done in pabrica (2026-12-24, f07bdd3).** Your own dashboard file needs a new query for it.
+- **Buttons for a Fill in TFS draft.** A bug row with a work item waits for ever, because the window has no way to approve the draft. Write to Azure DevOps, Send back and Discard. The approval has to send the id of the draft on screen as `note`, so a newer draft is never written unread. **Done (2026-12-24, d340f48).**
 - **Layout fixes from the demo walk,** and the shown page taking the keys back when what had them goes away (a web tab opened by key from the board).
-- **Vim keys in the Files editor:** Ctrl+H, Space, Shift+H, Shift+L and Ctrl+W.
-- **Folder removal, before anyone switches it on:** long paths, a clone whose remote branch is gone, a kill between rename and delete, skip-worktree files, submodules. A renamed row must keep its folder.
-- **Ask Claude shows a plan before it writes to TFS (2026-12-23).** The user: "any tfs actions that are writes such as changing state or comments done via ask claude should show a plan first and ask user for confirmation before doing it". One plan for the whole request: each work item with its number and title, every field with old and new value, and the full text of each comment. One confirmation runs exactly that plan, and anything that changed or was added asks again. Check every route a chat has: the pabrica API, the azure-devops MCP tools, `gh`-like scripts and Bash.
+- **Vim keys in the Files editor:** Ctrl+H, Space, Shift+H, Shift+L and Ctrl+W. **Done (2026-12-24, 9a66a7a).**
+- **Folder removal, before anyone switches it on:** long paths, a clone whose remote branch is gone, a kill between rename and delete, skip-worktree files, submodules. A renamed row must keep its folder. **Done (2026-12-24, 033e4e8, 4da7901).** It is still off by default.
+- **Ask Claude shows a plan before it writes to TFS (2026-12-23).** The user: "any tfs actions that are writes such as changing state or comments done via ask claude should show a plan first and ask user for confirmation before doing it". One plan for the whole request: each work item with its number and title, every field with old and new value, and the full text of each comment. One confirmation runs exactly that plan, and anything that changed or was added asks again. Check every route a chat has: the pabrica API, the azure-devops MCP tools, `gh`-like scripts and Bash. **Done (2026-12-24, 610acc4).** Not tried on the TFS server yet.
