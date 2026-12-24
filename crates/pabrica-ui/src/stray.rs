@@ -98,10 +98,16 @@ impl StrayBar {
     }
 }
 
+/// The file and its folder: the start of a long path would leave no room for them in the bar.
+fn short(name: &str) -> String {
+    let parts: Vec<_> = name.split(['/', '\\']).collect();
+    parts[parts.len().saturating_sub(2)..].join("/")
+}
+
 impl Render for StrayBar {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let new = self.names.iter().filter(|n| !self.looked.contains(n));
-        let new: Vec<_> = new.cloned().collect();
+        let new: Vec<_> = new.map(|n| short(n)).collect();
         if new.is_empty() {
             return div().into_any_element();
         }
@@ -317,5 +323,15 @@ impl Render for StrayList {
             )
             .child(bar)
             .children(self.note.map(|n| div().text_xs().child(n)))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn the_bar_names_the_file_of_a_long_path() {
+        let long = "C:/Users/me/AppData/Local/pabrica\\worktrees\\doors/row-a/src/doors.rs";
+        assert_eq!(super::short(long), "src/doors.rs");
+        assert_eq!(super::short("notes.md"), "notes.md");
     }
 }
