@@ -84,8 +84,9 @@ pub fn container_agents(c: &Config) -> Vec<(AgentId, PathBuf)> {
         .collect()
 }
 
-/// True when no Claude of `agent` works: no live turn, no process finishing, no permission prompt or
-/// question waiting, and no session taken over in a terminal. An open task or a shell does not count.
+/// True when `agent` has no task it started and not finished, and no Claude of it works: no live turn,
+/// no process finishing, no permission prompt or question waiting, and no session taken over in a
+/// terminal. A shell does not count, and neither does a task still waiting to start.
 pub fn is_idle(state: &State, agent: &AgentId, taken_over: &[&SessionId]) -> bool {
     let mine: Vec<&Session> = (state.sessions.iter())
         .filter(|s| &s.agent_id == agent)
@@ -101,7 +102,12 @@ pub fn is_idle(state: &State, agent: &AgentId, taken_over: &[&SessionId]) -> boo
             || state.pending_permissions.contains_key(&s.id)
             || state.pending_questions.contains_key(&s.id)
     });
-    !busy && !mine.iter().any(|s| taken_over.contains(&&s.id))
+    let has_task = state.tasks.iter().any(|t| {
+        let its_own = t.assignee.as_ref() == Some(agent)
+            || (t.session.as_ref()).is_some_and(|id| mine.iter().any(|s| &s.id == id));
+        its_own && !matches!(t.status, TaskStatus::Waiting | TaskStatus::Closed)
+    });
+    !busy && !has_task && !mine.iter().any(|s| taken_over.contains(&&s.id))
 }
 
 /// Which dev container agents have sat idle, and which were stopped for it.
@@ -248,7 +254,7 @@ mod tests {
     }
 
     #[test]
-    fn a_turn_a_prompt_or_a_take_over_keeps_the_agent_busy_and_an_open_task_does_not() {
+    fn a_turn_a_prompt_a_take_over_or_a_started_task_keeps_the_agent_busy() {
         let a = AgentId::from("app-1");
         let mut s = State::new(crate::Loaded::default(), &Config::default(), at(0));
         let session = Session {
@@ -305,7 +311,22 @@ mod tests {
             reply: None,
             waits: None,
         });
-        assert!(is_idle(&s, &a, &[]), "an open task runs no Claude");
+        for (status, idle) in [
+            (TaskStatus::InProgress, false),
+            (TaskStatus::Blocked, false),
+            (TaskStatus::Answered, false),
+            (TaskStatus::Waiting, true),
+            (TaskStatus::Closed, true),
+        ] {
+            s.tasks[0].status = status;
+            assert_eq!(is_idle(&s, &a, &[]), idle, "{status:?}");
+        }
+        // Blocked on me, but the agent goes on with it after my answer.
+        s.tasks[0].status = TaskStatus::Blocked;
+        s.tasks[0].assignee = Some(AgentId::me());
+        assert!(is_idle(&s, &a, &[]));
+        s.tasks[0].session = Some("s1".into());
+        assert!(!is_idle(&s, &a, &[]));
     }
 
     #[test]

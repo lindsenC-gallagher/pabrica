@@ -178,6 +178,15 @@ pub trait Provider: Send + Sync {
     ) -> Result<(), ProviderError> {
         Err(ProviderError::Unsupported)
     }
+    /// Writes `html` under "Answer:" inside my own `@claude` comment on a work item. Refuses any other comment.
+    async fn answer_in_comment(
+        &self,
+        _wi: &WorkItemRef,
+        _comment_id: &str,
+        _html: &str,
+    ) -> Result<(), ProviderError> {
+        Err(ProviderError::Unsupported)
+    }
 }
 
 /// A work item's fields by reference name, as text. An empty field is not there.

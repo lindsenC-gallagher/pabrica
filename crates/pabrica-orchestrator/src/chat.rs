@@ -37,10 +37,19 @@ pub struct ChatOut {
     pub events: Vec<Event>,
     pub controls: Vec<(ChatId, AgentControl)>,
     pub launches: Vec<ChatLaunch>,
-    /// Cards to post with no click: the answer to my `@claude` on a YOLO row's work item.
+    /// Cards to post with no click: the answer to my `@claude` on a work item.
     pub posts: Vec<(ChatId, MessageId, String)>,
-    /// Answers to my `@claude` drafted and waiting for my Post, to tell me about.
-    pub drafted: Vec<EntityRef>,
+    /// Work items where my `@claude` got no answer, or Claude asks something first, to tell me about.
+    pub unanswered: Vec<EntityRef>,
+}
+
+/// My `@claude` comment on a work item.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Ask {
+    pub target: EntityRef,
+    pub comment_id: String,
+    pub excerpt: String,
+    pub url: String,
 }
 
 /// The live side of one chat. Lost on restart; the Claude session id is not.
@@ -86,8 +95,10 @@ pub struct Chats {
     pub(crate) ruling: Ruling,
     /// Cards being posted now, so a second click does not post twice.
     posting: std::collections::HashSet<String>,
-    /// Chats answering my `@claude` comment, and whether the answer posts with no click (YOLO).
-    answering: HashMap<ChatId, bool>,
+    /// Chats answering my `@claude` comment, with the id of the comment.
+    answering: HashMap<ChatId, String>,
+    /// Asks that came while their chat was busy.
+    waiting: Vec<Ask>,
 }
 
 impl Chats {
@@ -122,6 +133,7 @@ impl Chats {
             ruling: Ruling::Usual,
             posting: Default::default(),
             answering: HashMap::new(),
+            waiting: Vec::new(),
         }
     }
 
@@ -157,6 +169,10 @@ impl Chats {
     pub fn session_of(&self, id: &ChatId) -> Option<SessionId> {
         let i = self.index(id).ok()?;
         Some(self.list[i].detail.chat.session.clone())
+    }
+
+    pub fn subject(&self, id: &ChatId) -> Option<EntityRef> {
+        self.list[self.index(id).ok()?].detail.chat.subject.clone()
     }
 
     pub fn list(&self) -> Reply {
@@ -568,6 +584,8 @@ impl Chats {
         run.question = None;
         if run.answer.is_some() {
             self.finish(id, Some("Claude stopped unexpectedly.".into()), now);
+        } else {
+            self.next_ask(id, now);
         }
     }
 
@@ -823,31 +841,51 @@ impl Chats {
         self.delta(id, ChatDeltaKind::Notice(notice));
     }
 
-    /// My `@claude` comment `comment_id` on a work item: its chat drafts the answer as a card.
-    /// An ask already sent (after a restart, say) is not sent again.
-    pub fn answer_mention(
-        &mut self,
-        target: EntityRef,
-        comment_id: &str,
-        excerpt: &str,
-        url: &str,
-        yolo: bool,
-        now: Timestamp,
-    ) -> Result<(), EngineError> {
-        let Reply::Chat(d) = self.for_subject(target, now)? else {
+    /// My `@claude` comment on a work item: its chat writes the answer, which posts into that comment.
+    /// An ask already sent (after a restart, say) is not sent again. A busy chat gets it later.
+    pub fn answer_mention(&mut self, ask: Ask, now: Timestamp) -> Result<(), EngineError> {
+        let Reply::Chat(d) = self.for_subject(ask.target.clone(), now)? else {
             return Ok(());
         };
+        let Ask {
+            comment_id,
+            excerpt,
+            url,
+            ..
+        } = &ask;
         let marker = format!("(comment {comment_id})");
         if d.messages.iter().any(|m| m.text_md.contains(&marker)) {
+            return Ok(());
+        }
+        // A question of Claude would take the ask as its answer.
+        let busy = |r: &Run| r.answer.is_some() || r.question.is_some();
+        if self.runs.get(&d.chat.id).is_some_and(busy) {
+            if !self.waiting.contains(&ask) {
+                self.waiting.push(ask);
+            }
             return Ok(());
         }
         let text = format!(
             "Answer my @claude comment on this work item {marker}: {url}\n\n> {excerpt}\n\n\
              Read the work item and its comments first. Write the answer as one `pabrica-reply` block, \
-             with no thread, so it goes in as a new comment."
+             with no thread. It is posted at once, inside my comment, under \"Answer:\"."
         );
-        self.answering.insert(d.chat.id.clone(), yolo);
-        self.send(&d.chat.id, text, None, now).map(|_| ())
+        self.send(&d.chat.id, text, None, now)?;
+        self.answering.insert(d.chat.id.clone(), comment_id.clone());
+        Ok(())
+    }
+
+    /// The chat is free again: its next waiting ask goes in.
+    fn next_ask(&mut self, id: &ChatId, now: Timestamp) {
+        let Ok(i) = self.index(id) else { return };
+        let subject = self.list[i].detail.chat.subject.as_ref();
+        let next = (self.waiting.iter()).position(|a| Some(&a.target) == subject);
+        if let Some(k) = next {
+            let ask = self.waiting.remove(k);
+            if let Err(e) = self.answer_mention(ask, now) {
+                tracing::warn!("could not ask Claude about a waiting @claude comment: {e}");
+            }
+        }
     }
 
     /// A card I approve: the chat's subject, its action with my edits, and its footer.
@@ -982,6 +1020,12 @@ impl Chats {
         let footer = self.footer.clone();
         let on_screen = self.runs.get(id).and_then(|r| r.about.clone());
         let mut first_reply = None;
+        // After a question the answer is still to come.
+        let asks = self.runs.get(id).is_some_and(|r| r.question.is_some());
+        let mention = match asks {
+            true => self.answering.get(id).cloned(),
+            false => self.answering.remove(id),
+        };
         if let Some(m) = self.list[i]
             .detail
             .messages
@@ -1003,19 +1047,15 @@ impl Chats {
                             about: on_screen.clone(),
                             error: None,
                         }));
-                    first_reply = m
-                        .proposals
-                        .iter()
-                        .find(|p| {
-                            matches!(
-                                p.action,
-                                ProposedAction::Reply {
-                                    thread_id: None,
-                                    ..
-                                }
-                            )
-                        })
-                        .map(|p| p.id.clone());
+                    if let Some(comment) = &mention {
+                        first_reply = m.proposals.iter_mut().find_map(|p| match &mut p.action {
+                            ProposedAction::Reply { thread_id, .. } if thread_id.is_none() => {
+                                *thread_id = Some(comment.clone());
+                                Some(p.id.clone())
+                            }
+                            _ => None,
+                        });
+                    }
                 }
             }
             for c in m.tool_calls.iter_mut() {
@@ -1036,17 +1076,17 @@ impl Chats {
         }
         self.list[i].answering = None;
         self.list[i].detail.chat.updated_at = now;
-        // The answer to my `@claude`: posted at once on a YOLO row, else waiting for me.
-        if let Some(card) = first_reply
-            && let Some(yolo) = self.answering.remove(id)
-        {
-            match yolo {
-                true => self.out.posts.push((id.clone(), answer.clone(), card)),
-                false => self
-                    .out
-                    .drafted
-                    .extend(self.list[i].detail.chat.subject.clone()),
+        // The answer to my `@claude` posts with no click. One cut off by an error does not.
+        match first_reply.filter(|_| error.is_none()) {
+            Some(card) => {
+                self.answering.remove(id);
+                self.out.posts.push((id.clone(), answer.clone(), card));
             }
+            None if mention.is_some() => {
+                let subject = self.list[i].detail.chat.subject.clone();
+                self.out.unanswered.extend(subject);
+            }
+            None => {}
         }
         self.save(i);
         for c in settled {
@@ -1056,6 +1096,9 @@ impl Chats {
             self.delta(id, ChatDeltaKind::Error { message });
         }
         self.delta(id, ChatDeltaKind::Done { message: answer });
+        if !asks {
+            self.next_ask(id, now);
+        }
     }
 }
 
@@ -1209,8 +1252,21 @@ pub async fn post(
                 .await
                 .map_err(|e| e.to_string());
         }
+        (
+            EntityRef::WorkItem(wi),
+            ProposedAction::Reply {
+                thread_id: Some(comment),
+                ..
+            },
+        ) => {
+            let html = pabrica_integrations::markdown_to_html(&body);
+            return provider
+                .answer_in_comment(&wi, &comment, &html)
+                .await
+                .map_err(|e| e.to_string());
+        }
         (EntityRef::WorkItem(_), _) => {
-            return Err("A work item takes only new comments.".into());
+            return Err("A work item takes only comments.".into());
         }
         _ => return Err("This chat is not about a PR or work item.".into()),
     };

@@ -294,6 +294,36 @@ impl Core {
                 {
                     self.refresh_pr(pr);
                 }
+                // Nobody clicked Post on an answer to my `@claude`, so say how it went.
+                if let ProposedAction::Reply {
+                    thread_id: Some(_), ..
+                } = &action
+                    && let Some(target @ EntityRef::WorkItem(wi)) = &self.chats.subject(&chat)
+                {
+                    let title = self.state.title_of(target);
+                    let (title, body) = match &result {
+                        Ok(()) => (
+                            format!("Claude answered your comment on {title}"),
+                            crate::state::first_line(action.body()),
+                        ),
+                        Err(e) => (
+                            format!("Claude's answer on {title} was not posted"),
+                            e.clone(),
+                        ),
+                    };
+                    self.state.notify(
+                        NotificationKind::ClaudeAnswered,
+                        title,
+                        body,
+                        Some(target.clone()),
+                        vec![crate::state::open_action(target.clone())],
+                        format!("mention:{message}:{}", now.timestamp_micros()),
+                        now,
+                    );
+                    if result.is_ok() {
+                        self.effect(crate::state::Effect::FetchWorkItem(wi.clone()));
+                    }
+                }
                 self.chats
                     .posted(&chat, &message, &proposal, action, result);
             }

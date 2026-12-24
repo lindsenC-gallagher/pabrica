@@ -38,16 +38,11 @@ impl State {
                 } = &ev.kind
                     && self.me_on(&wi.provider).is(author)
                 {
-                    let yolo = self
-                        .rows
-                        .iter()
-                        .any(|r| r.is_open() && r.yolo && r.work_item.as_ref() == Some(&wi));
                     self.out.effects.push(Effect::AnswerMention {
                         wi: wi.clone(),
                         comment_id: comment_id.clone(),
                         excerpt: excerpt.clone(),
                         url: url.clone(),
-                        yolo,
                     });
                 }
                 if let EventKind::WorkItemChanged { fields, .. } = &ev.kind {

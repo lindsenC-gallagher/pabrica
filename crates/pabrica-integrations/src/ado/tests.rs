@@ -821,3 +821,61 @@ async fn my_recent_claude_asks_on_a_work_item_become_events_and_answers_close_th
         "{answered:?}"
     );
 }
+
+/// Answers comment `id` of item 100, and gives the text sent, if any.
+async fn answered(comments: Vec<Value>, id: &str) -> Result<String, ProviderError> {
+    let fake = FakeTransport::new();
+    let list = json!({ "totalCount": comments.len(), "comments": comments });
+    let write = format!("{PROJ}/_apis/wit/workItems/100/comments/1?api-version=7.0-preview.3");
+    fake.on(Method::Get, CONN, ok("connection_data"))
+        .on(
+            Method::Get,
+            &comments_url(100),
+            json(200, &list.to_string()),
+        )
+        .on(Method::Patch, &write, json(200, "{}"));
+    provider(&fake)
+        .answer_in_comment(&wi(100), id, "<p>The pin wears.</p>")
+        .await?;
+    let sent = fake.requests().pop().unwrap();
+    let body: Value = serde_json::from_slice(sent.body.as_ref().unwrap()).unwrap();
+    Ok(body["text"].as_str().unwrap().to_owned())
+}
+
+#[tokio::test]
+async fn an_answer_goes_under_my_question_in_my_own_claude_comment_only() {
+    let now = Utc::now();
+    let ask = "<div>@claude why?</div>";
+    let want = format!("{ask}<br><hr><p><strong>Answer:</strong></p><p>The pin wears.</p>");
+    let sent = answered(vec![comment(1, true, ask, now)], "1").await;
+    assert_eq!(sent.unwrap(), want);
+    // A second answer replaces the first.
+    let old = format!("{ask}<br><hr><p><strong>Answer:</strong></p><p>Old.</p>");
+    let sent = answered(vec![comment(1, true, &old, now)], "1").await;
+    assert_eq!(sent.unwrap(), want);
+
+    for (by_me, html, id) in [
+        (false, ask, "1"),
+        (true, "<div>No ask here</div>", "1"),
+        (true, ask, "2"),
+    ] {
+        let r = answered(vec![comment(1, by_me, html, now)], id).await;
+        assert!(matches!(r, Err(ProviderError::Other(_))), "{html}: {r:?}");
+    }
+}
+
+#[tokio::test]
+async fn a_comment_answered_inside_is_not_asked_again_and_answers_no_other() {
+    let now = Utc::now();
+    let hour = chrono::Duration::hours(1);
+    let done = "<div>@claude and this?</div><br><hr><p><strong>Answer:</strong></p><p>Yes.</p><p>🤖 Generated with Claude Code</p>";
+    let evs = claude_events_from(vec![
+        comment(1, true, "<div>@claude why?</div>", now - hour),
+        comment(2, true, done, now),
+    ])
+    .await;
+    assert!(
+        matches!(evs.as_slice(), [EventKind::ClaudeMention { comment_id, .. }] if comment_id == "1"),
+        "{evs:?}"
+    );
+}

@@ -202,14 +202,18 @@ Each PR and work item has its own chat, kept with the others. Claude drafts what
 
 **Tests:** `a_pr_has_one_chat_that_drafts_a_reply_i_edit_and_post`, `only_the_window_posts_a_card_and_a_rejected_one_posts_nothing`, `a_protected_description_is_never_overwritten`, `a_board_chat_keeps_its_blocks_as_text` (engine, `chat_tests.rs`), and the `proposal` tests in core.
 
-**`@claude` on a TFS work item (2026-12-20).** It answers, as the Claude app does on GitHub, but through pabrica:
+**`@claude` on a TFS work item (2026-12-20).** It answers inside your comment, through pabrica:
 
 1. The ADO poller reads an item's comments when its comment count moves. My comments that say `@claude` (person mentions taken out first) give `ClaudeMention`, through the same `diff::claude_events` GitHub uses. A later comment of mine with the 🤖 footer gives `ClaudeAnswered`. On first sight, answered asks are history, and asks over a week old are left.
 2. The engine sends my ask into the work item's chat (`Chats::answer_mention`), quoting it with `(comment <id>)`. An ask already in the chat is not sent again, so a restart does not ask twice.
-3. Claude answers with one `pabrica-reply` card. Outside YOLO, I get a "Claude drafted an answer" notification, and the card waits for my **Post**. When an open YOLO row has the work item, the card posts itself.
-4. Other people's `@claude` comments are ignored.
+3. Claude answers with one `pabrica-reply` card, which posts itself (your decision of 2026-12-24). The answer is written into your own comment, under "Answer:", as gh-plus did before 2.58.0. No new comment is made (`Provider::answer_in_comment`). A notification says it was answered, or why it was not posted. **Post** on a failed card tries the same comment again.
+4. Other people's `@claude` comments are ignored, and the provider refuses to edit a comment that is not yours or has no `@claude`.
+5. An ask that comes while the chat is busy waits for its turn. Any other draft in the chat still waits for your **Post**.
+6. If Claude asks something first, or writes no answer, a notification says so.
 
-Tests: `my_claude_ask_on_a_work_item_is_drafted_and_waits_for_my_post`, `on_a_yolo_rows_work_item_the_answer_posts_itself` (engine), `my_recent_claude_asks_on_a_work_item_become_events_and_answers_close_them` (ADO).
+A server older than API 5.1 cannot edit a comment, so the card fails there.
+
+Tests: `my_claude_ask_on_a_work_item_is_answered_inside_my_comment_with_no_click`, `an_ask_that_comes_while_the_chat_is_busy_waits_and_gets_its_own_answer`, `an_ask_with_no_answer_or_one_that_did_not_post_tells_me` (engine), `an_answer_goes_under_my_question_in_my_own_claude_comment_only`, `a_comment_answered_inside_is_not_asked_again_and_answers_no_other`, `my_recent_claude_asks_on_a_work_item_become_events_and_answers_close_them` (ADO).
 
 **Checks on a PR (2026-12-20).** The PR pane has a row of checks under Ask Claude. The Claude ones send a prompt to the PR's chat, so their answer and any card land there.
 

@@ -365,6 +365,10 @@ struct FakeProvider {
     work_item_reads: Arc<Mutex<u32>>,
     /// Every `update_work_item` call.
     wi_writes: Arc<Mutex<Vec<(WorkItemRef, WorkItemDraft)>>>,
+    /// Answers written into a comment: its id and the HTML.
+    wi_answers: Arc<Mutex<Vec<(String, String)>>>,
+    /// The next answer is refused.
+    wi_answer_fails: Arc<Mutex<bool>>,
     /// The fields of each work item `workitem.change` may write, by id.
     wi_fields: Arc<Mutex<HashMap<u64, pabrica_integrations::WorkItemFields>>>,
     /// What each `pr_glances` call asked for.
@@ -484,6 +488,19 @@ impl Provider for FakeProvider {
             .lock()
             .unwrap()
             .push((wi.clone(), draft.clone()));
+        Ok(())
+    }
+    async fn answer_in_comment(
+        &self,
+        _wi: &WorkItemRef,
+        comment_id: &str,
+        html: &str,
+    ) -> Result<(), ProviderError> {
+        if std::mem::take(&mut *self.wi_answer_fails.lock().unwrap()) {
+            return Err(ProviderError::Http("500".into()));
+        }
+        let answer = (comment_id.to_owned(), html.to_owned());
+        self.wi_answers.lock().unwrap().push(answer);
         Ok(())
     }
     fn take_polled(&self) -> Vec<(Timestamp, PrSnapshot)> {

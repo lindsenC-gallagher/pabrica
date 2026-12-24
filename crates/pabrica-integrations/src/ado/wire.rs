@@ -424,6 +424,21 @@ pub(super) fn without_person_mentions(html: &str) -> String {
     out
 }
 
+/// A comment without its "Answer:" part. gh-plus wrote its answers the same way.
+pub(super) fn request_part(html: &str) -> &str {
+    static ANSWER: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r"(?i)(?:<br\s*/?>\s*)?(?:<hr[^>]*>\s*)?<p>\s*<strong>Answer:</strong>")
+            .expect("constant regex")
+    });
+    ANSWER.find(html).map_or(html, |m| &html[..m.start()])
+}
+
+/// The comment with `answer` under "Answer:". An earlier answer is replaced.
+pub(super) fn with_answer(html: &str, answer: &str) -> String {
+    let ask = request_part(html);
+    format!("{ask}<br><hr><p><strong>Answer:</strong></p>{answer}")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

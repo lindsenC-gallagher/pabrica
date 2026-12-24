@@ -71,14 +71,12 @@ pub enum Effect {
         wi: WorkItemRef,
         draft: WorkItemDraft,
     },
-    /// My `@claude` comment on a work item: the item's chat drafts the answer (`chat.md`).
+    /// My `@claude` comment on a work item: the item's chat answers inside it (`chat.md`).
     AnswerMention {
         wi: WorkItemRef,
         comment_id: String,
         excerpt: String,
         url: String,
-        /// A YOLO row has the item, so the answer posts with no click.
-        yolo: bool,
     },
 }
 

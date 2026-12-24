@@ -140,7 +140,7 @@ async fn a_container_started_outside_pabrica_is_stopped_too_and_each_time() {
 }
 
 #[tokio::test]
-async fn a_shell_or_a_blocked_task_with_no_claude_does_not_keep_it_up() {
+async fn a_shell_does_not_keep_it_up() {
     let (cfg, agent) = in_container(5);
     let h = H::with(Arc::new(MemoryStore::new()), LiveDriver::default(), cfg);
     h.one_task_then_idle().await;
@@ -154,4 +154,37 @@ async fn a_shell_or_a_blocked_task_with_no_claude_does_not_keep_it_up() {
     h.until(|| async { !h.idle_stopped().await.is_empty() })
         .await;
     assert!(h.idle_stopped().await.contains_key(agent.as_str()));
+}
+
+#[tokio::test]
+async fn a_task_that_waits_for_my_answer_keeps_it_up_until_the_task_ends() {
+    let (cfg, _) = in_container(5);
+    let h = H::with(Arc::new(MemoryStore::new()), LiveDriver::default(), cfg);
+    h.feature("In a container").await;
+    h.sessions(1).await;
+    h.call(Command::OrchestratorPause).await;
+    let all = h.tasks().await;
+    let started = all.iter().find(|t| t.status == TaskStatus::InProgress);
+    let task = started.unwrap().id.clone();
+    h.call(Command::TaskBlock {
+        id: task.clone(),
+        question: "Which door?".into(),
+        questions: Vec::new(),
+    })
+    .await;
+    h.driver.emit(0, AgentEvent::Exited { code: Some(0) });
+    h.wait(chrono::Duration::minutes(3)).await;
+    for _ in 0..3 {
+        h.wait(chrono::Duration::minutes(20)).await;
+        tokio::time::sleep(Duration::from_millis(30)).await;
+    }
+    assert!(h.stops().is_empty(), "its task is not finished");
+    h.call(Command::TaskMove {
+        id: task,
+        to: TaskStatus::Closed,
+    })
+    .await;
+    h.wait(chrono::Duration::minutes(3)).await;
+    h.wait(chrono::Duration::minutes(6)).await;
+    h.until(|| async { !h.stops().is_empty() }).await;
 }

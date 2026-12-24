@@ -24,15 +24,16 @@ impl Core {
             self.post_card(chat, message, card, None, reply);
         }
         let now = self.deps.clock.now();
-        for target in out.drafted {
+        for target in out.unanswered {
             let title = self.state.title_of(&target);
             self.state.notify(
                 NotificationKind::ClaudeAnswered,
-                format!("Claude drafted an answer on {title}"),
-                "Open its Ask Claude chat to edit and post it.".into(),
+                format!("Your @claude comment on {title} has no answer yet"),
+                "Claude asks something first, or could not write one. Open its Ask Claude chat."
+                    .into(),
                 Some(target.clone()),
                 vec![crate::state::open_action(target.clone())],
-                format!("drafted:{}:{}", target.key(), now.timestamp_micros()),
+                format!("unanswered:{}:{}", target.key(), now.timestamp_micros()),
                 now,
             );
         }

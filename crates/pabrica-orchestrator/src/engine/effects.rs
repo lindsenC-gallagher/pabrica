@@ -552,15 +552,16 @@ impl Core {
                 comment_id,
                 excerpt,
                 url,
-                yolo,
             } => {
                 let now = self.deps.clock.now();
-                let target = EntityRef::WorkItem(wi);
-                if let Err(e) =
-                    self.chats
-                        .answer_mention(target, &comment_id, &excerpt, &url, yolo, now)
-                {
-                    tracing::warn!("could not ask Claude about @claude comment {comment_id}: {e}");
+                let ask = crate::chat::Ask {
+                    target: EntityRef::WorkItem(wi),
+                    comment_id,
+                    excerpt,
+                    url,
+                };
+                if let Err(e) = self.chats.answer_mention(ask, now) {
+                    tracing::warn!("could not ask Claude about an @claude comment: {e}");
                 }
                 // Effects run after this round's chat flush: start the chat now.
                 self.flush_chats();

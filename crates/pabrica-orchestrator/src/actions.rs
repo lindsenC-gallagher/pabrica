@@ -567,16 +567,11 @@ pub(crate) fn effect(e: &crate::state::Effect, at: Timestamp) -> ActionRecord {
             task.to_string(),
             json!({ "work_item": EntityRef::WorkItem(wi.clone()).key() }),
         ),
-        Effect::AnswerMention {
-            wi,
-            comment_id,
-            yolo,
-            ..
-        } => (
+        Effect::AnswerMention { wi, comment_id, .. } => (
             ActionKind::Integration,
             "mention.answer".into(),
             EntityRef::WorkItem(wi.clone()).key(),
-            json!({ "comment": comment_id, "yolo": yolo }),
+            json!({ "comment": comment_id }),
         ),
     };
     system(kind, &name, Some(target), payload, at)

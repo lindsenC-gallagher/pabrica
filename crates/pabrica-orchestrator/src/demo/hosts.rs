@@ -857,6 +857,21 @@ impl Provider for DemoAdo {
         });
         Ok(())
     }
+
+    async fn answer_in_comment(
+        &self,
+        wi: &WorkItemRef,
+        comment_id: &str,
+        html: &str,
+    ) -> Result<(), ProviderError> {
+        self.with_item(wi, |item| {
+            let all = &mut item.detail.comments;
+            if let Some(c) = all.iter_mut().find(|c| c.id == comment_id) {
+                c.body_md = format!("{}\n\n**Answer:**\n\n{}", c.body_md, plain(html));
+            }
+        });
+        Ok(())
+    }
 }
 
 #[cfg(test)]

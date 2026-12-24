@@ -513,6 +513,11 @@ impl AdoProvider {
             .iter()
             .filter_map(|c| {
                 let person = wire::person(&c.created_by).unwrap_or_default();
+                let text = c.text.as_deref()?;
+                // Answered inside the comment: nothing to ask, and no answer to another comment.
+                if wire::request_part(text) != text {
+                    return None;
+                }
                 let author = match me.is(&person) {
                     true => me.identity.login.clone(),
                     false => person.display,
@@ -520,7 +525,7 @@ impl AdoProvider {
                 Some(crate::diff::Remark {
                     id: c.id.to_string(),
                     author,
-                    body: html_to_markdown(&wire::without_person_mentions(c.text.as_deref()?)),
+                    body: html_to_markdown(&wire::without_person_mentions(text)),
                     url: format!("{web}#comment-{}", c.id),
                     at: c.created_date,
                 })
@@ -920,6 +925,36 @@ impl Provider for AdoProvider {
         draft: &WorkItemDraft,
     ) -> Result<(), ProviderError> {
         self.patch(wi, Vec::new(), draft).await
+    }
+
+    async fn answer_in_comment(
+        &self,
+        wi: &WorkItemRef,
+        comment_id: &str,
+        html: &str,
+    ) -> Result<(), ProviderError> {
+        // Older servers have no call that edits a comment.
+        if comments_preview(&self.cfg.api_version) < 3 {
+            return Err(ProviderError::Unsupported);
+        }
+        let me = self.me().await?;
+        let all = self.comments(wi).await?;
+        let found = all.iter().find(|c| c.id.to_string() == comment_id);
+        let Some((c, text)) = found.and_then(|c| Some((c, c.text.as_deref()?))) else {
+            let e = "your @claude comment is not on the work item any more";
+            return Err(ProviderError::Other(e.into()));
+        };
+        let mine = me.is(&wire::person(&c.created_by).unwrap_or_default());
+        let ask = html_to_markdown(&wire::without_person_mentions(wire::request_part(text)));
+        if !mine || !crate::diff::mentions_claude(&ask) {
+            let e = "an answer only goes into your own @claude comment";
+            return Err(ProviderError::Other(e.into()));
+        }
+        let url =
+            (self.comments_url(wi)).replacen("/comments?", &format!("/comments/{}?", c.id), 1);
+        let body = serde_json::json!({ "text": wire::with_answer(text, html) });
+        self.client.send(Method::Patch, &url, Some(&body)).await?;
+        Ok(())
     }
 
     async fn my_item_facts(
