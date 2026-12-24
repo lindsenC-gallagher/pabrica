@@ -281,7 +281,6 @@ impl Core {
                 session,
                 asked: false,
                 local: false,
-                folder: None,
             },
         );
         Ok(Reply::Terminal { id })

@@ -267,6 +267,8 @@ enum Internal {
         chat: ChatId,
         epoch: u64,
     },
+    /// An idle dev container agent has no container up, or a Claude from elsewhere is in it.
+    IdleKept(AgentId),
     /// A dev container agent's idle container was stopped, or not.
     IdleStopped {
         agent: AgentId,
@@ -294,8 +296,6 @@ struct Term {
     asked: bool,
     /// A plain shell on this PC (`TerminalTarget::Local`): only the window may type into it.
     local: bool,
-    /// The dev container folder a row shell runs in, so idle stop leaves that container up.
-    folder: Option<PathBuf>,
 }
 
 type ReplyTx = flume::Sender<Result<Reply, EngineError>>;

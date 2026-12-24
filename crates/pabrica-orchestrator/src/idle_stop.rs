@@ -1,4 +1,4 @@
-//! Stops a dev container agent's container once it has had nothing to do for
+//! Stops a dev container agent's container once no Claude Code has run in it for
 //! `agents.devcontainer_idle_mins`. See `docs/specs/orchestrator.md`, "Idle dev containers".
 
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -24,10 +24,12 @@ pub trait Containers: Send + Sync {
     async fn tools(&self, _c: &Container, _names: &[&str]) -> Result<Tools, String> {
         Ok(Tools::default())
     }
-    /// The id of the container pabrica started for `folder` and has not stopped since.
-    fn started_here(&self, folder: &Path) -> Option<String>;
+    /// The id of the folder's container if it runs now, whoever started it.
+    async fn find(&self, folder: &Path) -> Result<Option<String>, String>;
+    /// Whether any Claude Code runs in it, pabrica's or one started elsewhere.
+    async fn claude_inside(&self, id: &str) -> Result<bool, String>;
     /// `docker stop`: never removes the container, its volumes or the folder.
-    async fn stop(&self, folder: &Path, id: &str) -> Result<(), String>;
+    async fn stop(&self, id: &str) -> Result<(), String>;
 }
 
 /// The real dev containers, through the `devcontainer` CLI and Docker.
@@ -50,13 +52,18 @@ impl Containers for DevContainers {
             .await
             .map_err(|e| e.to_string())
     }
-    fn started_here(&self, folder: &Path) -> Option<String> {
-        devcontainer::started_here(folder)
-    }
-    async fn stop(&self, folder: &Path, id: &str) -> Result<(), String> {
-        devcontainer::stop(folder, id)
+    async fn find(&self, folder: &Path) -> Result<Option<String>, String> {
+        devcontainer::find_container(folder)
             .await
             .map_err(|e| e.to_string())
+    }
+    async fn claude_inside(&self, id: &str) -> Result<bool, String> {
+        devcontainer::claude_inside(id)
+            .await
+            .map_err(|e| e.to_string())
+    }
+    async fn stop(&self, id: &str) -> Result<(), String> {
+        devcontainer::stop(id).await.map_err(|e| e.to_string())
     }
 }
 
@@ -77,18 +84,9 @@ pub fn container_agents(c: &Config) -> Vec<(AgentId, PathBuf)> {
         .collect()
 }
 
-/// An open terminal: the session it took over, or the dev container folder its shell runs in.
-pub struct Holder<'a> {
-    pub session: Option<&'a SessionId>,
-    pub folder: Option<&'a Path>,
-}
-
-/// True when `agent` has nothing to do: no open task assigned to it, no live turn, no process
-/// finishing, no permission prompt or question waiting, and no terminal in its container.
-pub fn is_idle(state: &State, agent: &AgentId, folder: &Path, terminals: &[Holder]) -> bool {
-    if (state.tasks.iter()).any(|t| t.is_open() && t.assignee.as_ref() == Some(agent)) {
-        return false;
-    }
+/// True when no Claude of `agent` works: no live turn, no process finishing, no permission prompt or
+/// question waiting, and no session taken over in a terminal. An open task or a shell does not count.
+pub fn is_idle(state: &State, agent: &AgentId, taken_over: &[&SessionId]) -> bool {
     let mine: Vec<&Session> = (state.sessions.iter())
         .filter(|s| &s.agent_id == agent)
         .collect();
@@ -103,12 +101,7 @@ pub fn is_idle(state: &State, agent: &AgentId, folder: &Path, terminals: &[Holde
             || state.pending_permissions.contains_key(&s.id)
             || state.pending_questions.contains_key(&s.id)
     });
-    let held = terminals.iter().any(|t| {
-        t.session.is_some_and(|id| mine.iter().any(|s| &s.id == id))
-            || t.folder
-                .is_some_and(|f| same_folder(&f.to_string_lossy(), folder))
-    });
-    !busy && !held
+    !busy && !mine.iter().any(|s| taken_over.contains(&&s.id))
 }
 
 /// Which dev container agents have sat idle, and which were stopped for it.
@@ -133,8 +126,9 @@ impl IdleStops {
         true
     }
 
-    /// Agents idle for `after` or longer, to stop now. `idle`: the dev container agents with
-    /// nothing to do right now. `None` never stops one.
+    /// Agents idle for `after` or longer, to stop now. `idle`: the dev container agents with no
+    /// Claude at work right now. `None` never stops one. A stopped one is looked at again each
+    /// period, as its container can be started outside pabrica.
     pub fn due(
         &mut self,
         idle: &[AgentId],
@@ -150,9 +144,7 @@ impl IdleStops {
             .iter()
             .filter(|a| {
                 let since = *self.since.entry((*a).clone()).or_insert(now);
-                now - since >= after
-                    && !self.stopping.contains(*a)
-                    && !self.stopped.contains_key(*a)
+                now - since >= after && !self.stopping.contains(*a)
             })
             .cloned()
             .collect();
@@ -160,7 +152,7 @@ impl IdleStops {
         due
     }
 
-    /// Its container was not one pabrica started: look again a full period later.
+    /// No container runs, or a Claude pabrica does not know is in it: look again a full period later.
     pub fn skip(&mut self, agent: &AgentId, now: Timestamp) {
         self.stopping.remove(agent);
         self.since.insert(agent.clone(), now);
@@ -179,11 +171,9 @@ impl IdleStops {
 
     /// A stop finished; a failed one is tried again a full period later.
     pub fn done(&mut self, agent: &AgentId, ok: bool, now: Timestamp) {
-        self.stopping.remove(agent);
+        self.skip(agent, now);
         if ok {
             self.stopped.insert(agent.clone(), now);
-        } else {
-            self.since.insert(agent.clone(), now);
         }
     }
 }
@@ -211,7 +201,11 @@ mod tests {
         assert!(s.due(&one, at(6), FIVE).is_empty());
         s.done(&a, true, at(6));
         assert_eq!(s.stopped.get(&a), Some(&at(6)));
-        assert!(s.due(&one, at(30), FIVE).is_empty());
+        // Looked at again a period later: it may have been started outside pabrica.
+        assert!(s.due(&one, at(10), FIVE).is_empty());
+        assert_eq!(s.due(&one, at(11), FIVE), one);
+        s.skip(&a, at(11));
+        assert_eq!(s.stopped.get(&a), Some(&at(6)), "still stopped");
         // A new task: busy, so the mark and the clock go.
         assert!(s.due(&[], at(31), FIVE).is_empty());
         assert!(s.stopped.is_empty());
@@ -254,16 +248,15 @@ mod tests {
     }
 
     #[test]
-    fn a_task_a_turn_a_prompt_a_take_over_or_a_shell_keeps_the_agent_busy() {
+    fn a_turn_a_prompt_or_a_take_over_keeps_the_agent_busy_and_an_open_task_does_not() {
         let a = AgentId::from("app-1");
-        let folder = Path::new("C:/clones/1");
         let mut s = State::new(crate::Loaded::default(), &Config::default(), at(0));
         let session = Session {
             id: SessionId::from("s1"),
             claude_session_id: None,
             task_id: None,
             agent_id: a.clone(),
-            cwd: folder.into(),
+            cwd: "C:/clones/1".into(),
             model: "opus".into(),
             effort: None,
             state: SessionState::Idle,
@@ -274,35 +267,20 @@ mod tests {
             updated_at: at(0),
         };
         s.sessions.push(session);
-        assert!(is_idle(&s, &a, folder, &[]));
+        assert!(is_idle(&s, &a, &[]));
 
         s.pending_permissions.insert("s1".into(), "req".into());
-        assert!(!is_idle(&s, &a, folder, &[]), "a permission prompt waits");
+        assert!(!is_idle(&s, &a, &[]), "a permission prompt waits");
         s.pending_permissions.clear();
 
+        s.sessions[0].state = SessionState::Running;
+        assert!(!is_idle(&s, &a, &[]), "a turn runs");
         s.sessions[0].state = SessionState::Interactive;
-        assert!(!is_idle(&s, &a, folder, &[]), "taken over in a terminal");
+        assert!(!is_idle(&s, &a, &[]), "taken over in a terminal");
         s.sessions[0].state = SessionState::Ended;
 
-        let id = SessionId::from("s1");
-        let take_over = Holder {
-            session: Some(&id),
-            folder: None,
-        };
-        assert!(!is_idle(&s, &a, folder, &[take_over]));
-        let shell = Holder {
-            session: None,
-            folder: Some(Path::new(r"c:\clones\1")),
-        };
-        assert!(
-            !is_idle(&s, &a, folder, &[shell]),
-            "a shell in its container"
-        );
-        let elsewhere = Holder {
-            session: None,
-            folder: Some(Path::new("C:/clones/2")),
-        };
-        assert!(is_idle(&s, &a, folder, &[elsewhere]));
+        assert!(!is_idle(&s, &a, &[&"s1".into()]));
+        assert!(is_idle(&s, &a, &[&"s2".into()]), "another agent's");
 
         s.tasks.push(Task {
             id: "t1".into(),
@@ -327,9 +305,7 @@ mod tests {
             reply: None,
             waits: None,
         });
-        assert!(!is_idle(&s, &a, folder, &[]), "an open task assigned to it");
-        s.tasks[0].status = TaskStatus::Closed;
-        assert!(is_idle(&s, &a, folder, &[]));
+        assert!(is_idle(&s, &a, &[]), "an open task runs no Claude");
     }
 
     #[test]

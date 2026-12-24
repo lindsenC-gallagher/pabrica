@@ -471,7 +471,7 @@ impl SettingsPage {
             .child(self.text_row(
                 "agents.devcontainer_idle_mins",
                 "Stop idle dev containers after",
-                "Minutes a dev container agent sits with no task before pabrica stops the container it started. Its next task starts it again. 0 never stops it.",
+                "Minutes with no Claude Code in an agent's dev container, pabrica's or one you started, before pabrica stops it. An open shell does not keep it up. Its next task starts it again. 0 never stops it.",
                 FieldKind::Count { min: 0 },
                 window,
                 cx,

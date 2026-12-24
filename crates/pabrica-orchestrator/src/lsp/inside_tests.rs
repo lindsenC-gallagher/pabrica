@@ -39,10 +39,13 @@ impl crate::Containers for FakeContainers {
             program: program.map(|p| (p.into(), format!("/workspaces/shop/node_modules/.bin/{p}"))),
         })
     }
-    fn started_here(&self, _: &Path) -> Option<String> {
-        None
+    async fn find(&self, _: &Path) -> Result<Option<String>, String> {
+        Ok(None)
     }
-    async fn stop(&self, _: &Path, _: &str) -> Result<(), String> {
+    async fn claude_inside(&self, _: &str) -> Result<bool, String> {
+        Ok(false)
+    }
+    async fn stop(&self, _: &str) -> Result<(), String> {
         Ok(())
     }
 }

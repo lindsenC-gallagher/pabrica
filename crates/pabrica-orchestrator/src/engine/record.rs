@@ -205,6 +205,8 @@ pub(super) fn internal_record(m: &Internal, at: Timestamp) -> Option<ActionRecor
         Internal::ChatGone { chat, .. } => {
             line(State, "chat.exited", chat.to_string(), Value::Null)
         }
+        // Nothing was changed.
+        Internal::IdleKept(_) => None,
         Internal::IdleStopped {
             agent,
             folder,

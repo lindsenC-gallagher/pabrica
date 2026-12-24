@@ -73,7 +73,6 @@ pub async fn attach(folder: &Path) -> Result<Container, AgentError> {
                     folder.display()
                 ))
             })?;
-            started().insert(folder_key(folder), id.clone());
             id
         }
     };
@@ -161,37 +160,30 @@ pub fn parse_configuration(json: &str) -> Option<(String, String)> {
 
 pub use pabrica_core::same_folder;
 
-/// Containers this app started with `devcontainer up`, by folder; idle stop touches only these.
-static STARTED: std::sync::Mutex<std::collections::BTreeMap<String, String>> =
-    std::sync::Mutex::new(std::collections::BTreeMap::new());
-
-fn started() -> std::sync::MutexGuard<'static, std::collections::BTreeMap<String, String>> {
-    STARTED
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
+/// Stops (never removes) a container: `docker stop`. The next `attach` starts it again.
+pub async fn stop(id: &str) -> Result<(), AgentError> {
+    run("docker", &["stop", id]).await.map(drop)
 }
 
-fn folder_key(folder: &Path) -> String {
-    folder
-        .to_string_lossy()
-        .replace('\\', "/")
-        .trim_end_matches('/')
-        .to_lowercase()
+/// Whether any Claude Code runs in the container, pabrica's or one started elsewhere.
+pub async fn claude_inside(id: &str) -> Result<bool, AgentError> {
+    Ok(has_claude(
+        &run("docker", &["top", id, "-eo", "pid,args"]).await?,
+    ))
 }
 
-/// The id of the container this app started for `folder`, if it has not stopped it since.
-pub fn started_here(folder: &Path) -> Option<String> {
-    started().get(&folder_key(folder)).cloned()
+/// Claude Code is a program called `claude`, or Node running its package.
+fn has_claude(top: &str) -> bool {
+    top.lines().skip(1).any(|l| {
+        let mut words = l.split_whitespace().skip(1);
+        let program = words.next().unwrap_or_default();
+        program.rsplit('/').next() == Some("claude")
+            || words.next().is_some_and(|w| w.contains("/claude-code/"))
+    })
 }
 
-/// Stops (never removes) a container this app started: `docker stop`. The next `attach` starts it again.
-pub async fn stop(folder: &Path, id: &str) -> Result<(), AgentError> {
-    run("docker", &["stop", id]).await?;
-    started().remove(&folder_key(folder));
-    Ok(())
-}
-
-async fn find_container(folder: &Path) -> Result<Option<String>, AgentError> {
+/// The id of the folder's dev container if it runs now.
+pub async fn find_container(folder: &Path) -> Result<Option<String>, AgentError> {
     let out = run(
         "docker",
         &[
@@ -423,10 +415,19 @@ mod tests {
     }
 
     #[test]
-    fn only_containers_this_app_started_are_known_whatever_the_slashes() {
-        started().insert(folder_key(Path::new(r"C:\Dev\idle\1\")), "abc".into());
-        assert_eq!(started_here(Path::new("c:/dev/idle/1")), Some("abc".into()));
-        assert_eq!(started_here(Path::new("c:/dev/idle/2")), None);
+    fn a_claude_from_anywhere_is_seen_and_a_file_named_after_it_is_not() {
+        let top = |l: &str| has_claude(&format!("PID                 COMMAND\n{l}\n"));
+        assert!(top("1924                claude -n seed cred types"));
+        assert!(top(
+            "7   /home/dev/.vscode-server/extensions/anthropic.claude-code-2/bin/claude --x"
+        ));
+        assert!(top(
+            "8   node /usr/lib/node_modules/@anthropic-ai/claude-code/cli.js -p"
+        ));
+        assert!(!top("9   tail -f /home/dev/.claude/log"));
+        assert!(!top("10  nvim claude"));
+        assert!(!top("11  bash"));
+        assert!(!has_claude("PID COMMAND\n"));
     }
 
     #[test]

@@ -21,6 +21,8 @@ Read this before you change anything. It applies to every stream in `docs/PLAN.m
 - Toolchain is Rust 1.100.1 (`rust-toolchain.toml`). gpui does not build on older Rust.
 - Build and test your own crate: `cargo test -p <crate>` and `cargo clippy -p <crate> --all-targets`. A full-workspace build may fail because of another stream's half-done work. That is not your problem unless it is in a crate you depend on.
 - Cargo may print "Blocking waiting for file lock". That is another agent building. Wait.
+- **Low on disk space** (under about 40 GB free on C:)? Clear the build folder of the agents when no agent builds: `cargo clean --dry-run --target-dir C:/Dev/pabrica/target/agents` shows the size, and the same without `--dry-run` deletes it. The next build there starts from nothing. Never run a plain `cargo clean`: it deletes `target/debug` too, which has the app I am running. `cargo sweep` is installed, but 0.8.0 finds nothing with Cargo 1.100, which stores its files in another layout. Try it again after an update.
+- **Agents build with `CARGO_INCREMENTAL=0` in `target/agents`,** so they add no compile cache.
 - Zero clippy warnings in code you own. Run `cargo fmt -p <crate>` (or `rustfmt` on your files only).
 - Tests use fakes behind traits. No test may hit the network, a real keyring, or a real `claude` process. Gate any such test behind `#[ignore]`.
 - **Test keys in both styles.** A test that presses keys runs with the vim keybinds as well as the default ones: `for style in [KeymapStyle::Vim, KeymapStyle::Default]`. I use vim. In text boxes and editors with vim modes, test normal and insert mode. The same goes for checks in a demo.

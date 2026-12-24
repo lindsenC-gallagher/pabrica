@@ -169,12 +169,14 @@ struct FakeWorkspaces {
     merge: Mutex<Option<MergeOutcome>>,
 }
 
-/// Records attaches and stops; an attach counts as one pabrica started, like `devcontainer up`.
+/// Records attaches and stops. `started` is the containers that run now.
 #[derive(Default)]
 struct FakeContainers {
     attached: Mutex<Vec<std::path::PathBuf>>,
     started: Mutex<HashMap<std::path::PathBuf, String>>,
     stopped: Mutex<Vec<String>>,
+    /// A Claude started outside pabrica runs in each of them.
+    claude: std::sync::atomic::AtomicBool,
     /// Makes the next `attach` fail with this error, once.
     attach_error: Mutex<Option<String>>,
 }
@@ -200,11 +202,14 @@ impl crate::Containers for FakeContainers {
             workdir: "/workspaces/app".into(),
         })
     }
-    fn started_here(&self, folder: &std::path::Path) -> Option<String> {
-        self.started.lock().unwrap().get(folder).cloned()
+    async fn find(&self, folder: &std::path::Path) -> Result<Option<String>, String> {
+        Ok(self.started.lock().unwrap().get(folder).cloned())
     }
-    async fn stop(&self, folder: &std::path::Path, id: &str) -> Result<(), String> {
-        self.started.lock().unwrap().remove(folder);
+    async fn claude_inside(&self, _: &str) -> Result<bool, String> {
+        Ok(self.claude.load(std::sync::atomic::Ordering::SeqCst))
+    }
+    async fn stop(&self, id: &str) -> Result<(), String> {
+        self.started.lock().unwrap().retain(|_, c| c != id);
         self.stopped.lock().unwrap().push(id.into());
         Ok(())
     }

@@ -100,35 +100,58 @@ async fn zero_minutes_never_stops_it() {
 }
 
 #[tokio::test]
-async fn a_container_pabrica_did_not_start_is_left_alone() {
+async fn a_claude_from_elsewhere_keeps_a_container_up_until_it_ends() {
     let (cfg, _) = in_container(5);
     let h = H::with(Arc::new(MemoryStore::new()), LiveDriver::default(), cfg);
+    let claude = |on| {
+        let flag = &h.containers.claude;
+        flag.store(on, std::sync::atomic::Ordering::SeqCst);
+    };
+    claude(true);
     h.one_task_then_idle().await;
-    // As if it was already running when pabrica attached, or I started it myself.
-    h.containers.started.lock().unwrap().clear();
-    h.wait(chrono::Duration::minutes(10)).await;
-    assert!(h.stops().is_empty());
-    assert!(h.idle_stopped().await.is_empty());
+    h.wait(chrono::Duration::minutes(6)).await;
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    assert!(h.stops().is_empty(), "a Claude outside pabrica works in it");
+    claude(false);
+    h.wait(chrono::Duration::minutes(6)).await;
+    h.until(|| async { !h.stops().is_empty() }).await;
+    assert_eq!(h.stops(), ["c1"]);
 }
 
 #[tokio::test]
-async fn an_open_shell_in_the_container_keeps_it_up() {
+async fn a_container_started_outside_pabrica_is_stopped_too_and_each_time() {
     let (cfg, _) = in_container(5);
     let h = H::with(Arc::new(MemoryStore::new()), LiveDriver::default(), cfg);
+    let up = |id: &str| {
+        let mut all = h.containers.started.lock().unwrap();
+        all.insert("/clones/1".into(), id.into());
+    };
+    // No task ran, as after a restart of pabrica.
+    up("mine");
+    h.wait(chrono::Duration::zero()).await;
+    h.wait(chrono::Duration::minutes(5)).await;
+    h.until(|| async { !h.idle_stopped().await.is_empty() })
+        .await;
+    assert_eq!(h.stops(), ["mine"]);
+    up("again");
+    h.wait(chrono::Duration::minutes(6)).await;
+    h.until(|| async { h.stops().len() == 2 }).await;
+    assert_eq!(h.stops(), ["mine", "again"]);
+}
+
+#[tokio::test]
+async fn a_shell_or_a_blocked_task_with_no_claude_does_not_keep_it_up() {
+    let (cfg, agent) = in_container(5);
+    let h = H::with(Arc::new(MemoryStore::new()), LiveDriver::default(), cfg);
     h.one_task_then_idle().await;
-    // The row holds the clone, so its shell runs in the clone's container.
     let row = h.board().await.rows[0].row.id.clone();
     let open = Command::TerminalOpen {
         target: TerminalTarget::Shell { row },
         size: PtySize { rows: 24, cols: 80 },
     };
     assert!(matches!(h.call(open).await, Reply::Terminal { .. }));
-    h.wait(chrono::Duration::minutes(10)).await;
-    assert!(h.stops().is_empty(), "the shell still uses it");
-    // The shell exits.
-    h.ptys.0.lock().unwrap().clear();
-    tokio::time::sleep(Duration::from_millis(50)).await;
-    h.wait(chrono::Duration::seconds(10)).await;
-    h.wait(chrono::Duration::minutes(5)).await;
-    h.until(|| async { !h.stops().is_empty() }).await;
+    h.wait(chrono::Duration::minutes(6)).await;
+    h.until(|| async { !h.idle_stopped().await.is_empty() })
+        .await;
+    assert!(h.idle_stopped().await.contains_key(agent.as_str()));
 }

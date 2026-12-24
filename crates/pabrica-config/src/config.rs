@@ -450,7 +450,7 @@ pub struct AgentsConfig {
     /// Hosts a YOLO row's agents may `WebFetch` without asking, e.g. `docs.rs`; empty means always ask.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub web_hosts: Vec<String>,
-    /// Minutes a dev container agent sits with no task before pabrica stops its container; 0 never.
+    /// Minutes with no Claude Code in a dev container agent's container before pabrica stops it; 0 never.
     pub devcontainer_idle_mins: u32,
 }
 
