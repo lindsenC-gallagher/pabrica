@@ -121,7 +121,7 @@ fn pins_below_the_edge_are_reached_by_wheel_and_by_key() {
                 };
                 let view = sidebar.read_with(cx, |s, _| s.recent_view().center());
                 let wheel = |y: f32, cx: &mut VisualTestContext| {
-                    cx.simulate_event(gpui::ScrollWheelEvent {
+                    cx.simulate_event(gpui::ScrollEvent {
                         position: view,
                         delta: gpui::ScrollDelta::Pixels(point(px(0.), px(y))),
                         ..Default::default()
