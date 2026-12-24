@@ -269,6 +269,8 @@ pub struct TextCursor {
     pub y: f32,
     /// The column `j` and `k` keep, from the pane's left edge.
     want_x: Option<Pixels>,
+    /// The keys are on something else in the pane, so no block is drawn.
+    pub hidden: bool,
 }
 
 impl TextCursor {
@@ -291,7 +293,8 @@ impl TextCursor {
         }
         let colors = (block_colors(focused, cx), cx.theme().selection);
         let visual = self.visual.as_ref().map(|(m, a)| (*m, a));
-        docs.paint(self.at.as_ref(), visual, colors, cx);
+        let at = self.at.as_ref().filter(|_| !self.hidden);
+        docs.paint(at, visual, colors, cx);
         (!docs.is_empty(), again)
     }
 

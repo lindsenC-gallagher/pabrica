@@ -1455,7 +1455,7 @@ impl FilesView {
     }
 
     /// Vim keys run ahead of the editor's own key bindings, while the editor has focus.
-    fn start_vim(&mut self, cx: &mut Context<Self>) {
+    pub(crate) fn start_vim(&mut self, cx: &mut Context<Self>) {
         self.vim = Some(vim::Vim::default());
         let this = cx.entity().downgrade();
         self._vim_keys = Some(cx.intercept_keystrokes(move |ev, window, cx| {

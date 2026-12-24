@@ -262,6 +262,16 @@ fn ask_claude_reads_its_messages_letter_by_letter_in_vim_style() {
             assert_eq!(at(cx), Some(Stop::Message(0)));
             cx.simulate_keystrokes("k");
             assert_eq!(at(cx), Some(Stop::Input), "k at the top goes to the box");
+            settle(cx);
+            cx.update(|window, cx| window.draw(cx).clear(cx));
+            let blocks = cx.update(|window, cx| {
+                let colors = [true, false].map(|on| block_colors(on, cx).0);
+                (window.painted_quads().into_iter())
+                    .filter(|q| colors.iter().any(|c| q.background == (*c).into()))
+                    .filter(|q| q.bounds.size.width.as_f32() < 60.)
+                    .count()
+            });
+            assert_eq!(blocks, 0, "no second cursor in the text");
         }
     });
 }

@@ -60,6 +60,7 @@ impl Workspace {
                             false => crate::keymap::KeymapStyle::Default,
                         };
                         crate::keymap::apply(&Default::default(), style, cx);
+                        ws.rest.update(cx, |r, cx| r.set_vim(vim, cx));
                     }
                     Some(("theme", name)) => {
                         let look = match name {
@@ -139,7 +140,13 @@ impl Workspace {
                             _ => None,
                         });
                         if let Some(v) = view {
-                            v.update(cx, |f, cx| f.open_rel(&rel, window, cx));
+                            v.update(cx, |f, cx| {
+                                f.open_rel(&rel, window, cx);
+                                // The sample engine has no config to say so.
+                                if crate::keymap::ActiveKeys::get(cx).vim() {
+                                    f.start_vim(cx);
+                                }
+                            });
                         }
                     }
                     // `shell:row_review`: a shell on the row's Terminal tab. A start-up step, not

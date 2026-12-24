@@ -2063,8 +2063,9 @@ impl Render for ChatPanel {
             self.texts.push(from..self.chars.count());
             list = list.child(self.framed(Stop::Message(i), el, cx));
         }
-        let on_text = self.keyed && self.reading().is_some();
-        let (_, again) = self.chars.end(on_text, cx);
+        // On a button or in the box there is no second cursor in the text.
+        self.chars.hidden = self.reading().is_none();
+        let (_, again) = self.chars.end(self.keyed, cx);
         if again {
             cx.notify();
         } else if let Some((i, last)) = self.landing.take().filter(|(i, _)| self.has_text(*i)) {

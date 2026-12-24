@@ -602,7 +602,7 @@ impl Workspace {
                 "Enter type",
                 "Esc close",
                 "m model",
-                "e effort",
+                "Alt+E effort",
                 "y copy",
             ],
             (Pane::Sidebar, _) => &["j k move", "Enter open", "p pin", "g g top", "Shift+G end"],
