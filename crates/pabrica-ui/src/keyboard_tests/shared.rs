@@ -141,13 +141,19 @@ const SHARED: &[(&str, &[&str])] = &[
         "ctrl-f",
         &[
             "cursor::PageDown",
+            "input::MovePageDown",
             "key_sheet::PageDown",
             "pabrica::WebPageDown",
         ],
     ),
     (
         "ctrl-b",
-        &["cursor::PageUp", "key_sheet::PageUp", "pabrica::WebPageUp"],
+        &[
+            "cursor::PageUp",
+            "input::MovePageUp",
+            "key_sheet::PageUp",
+            "pabrica::WebPageUp",
+        ],
     ),
 ];
 const HALF_DOWN: &[&str] = &[
@@ -247,9 +253,10 @@ const NO_TABS: &[&str] = &[
     "Search",
     "Links",
     "REST list",
+    "Unsaved text",
 ];
 /// In the default style these only page text.
-const TEXT: &[&str] = &["Detail pane", "Ask Claude", "Key sheet"];
+const TEXT: &[&str] = &["Detail pane", "Ask Claude", "Key sheet", "Unsaved text"];
 
 /// The pages, and the panels and lists that take the keys on their own.
 const PLACES: &[&str] = &[
@@ -269,6 +276,7 @@ const PLACES: &[&str] = &[
     "Links",
     "Files tree",
     "REST list",
+    "Unsaved text",
 ];
 
 /// Places whose sample is too short to move, and the pane, whose lines all look the same.
@@ -327,6 +335,13 @@ fn enter(name: &str, ws: &Entity<Workspace>, cx: &mut VisualTestContext) {
             settle(cx);
             cx.simulate_keystrokes("ctrl-shift-e");
         }
+        // Once: no key in it leaves it.
+        "Unsaved text" if cx.update(|_, cx| crate::unsaved::names(cx).is_empty()) => {
+            let text: String = (0..200).map(|i| format!("line {i}\n")).collect();
+            let gone = std::path::Path::new("gone-for-a-test/a.txt");
+            cx.update(|_, cx| crate::detail::files::keep_for_test(gone, &row, &text, cx));
+            cx.dispatch_action(keymap::ShowUnsaved);
+        }
         _ => {}
     }
     settle(cx);
@@ -373,7 +388,9 @@ fn each_does_the_same(style: KeymapStyle) {
                 cx.simulate_keystrokes(key);
                 let got = *did.borrow();
                 settle(cx);
-                if cx.update(|window, cx| window.has_focused_input(cx)) {
+                // Its text has the keys from the start.
+                let text = *name == "Unsaved text";
+                if !text && cx.update(|window, cx| window.has_focused_input(cx)) {
                     // Twice, as a form asks for it.
                     cx.simulate_keystrokes("escape escape");
                 }

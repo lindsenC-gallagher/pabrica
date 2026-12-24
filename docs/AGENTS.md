@@ -84,12 +84,12 @@ These keys do the same on every page, panel and list, in both key styles. `keybo
 
 | Key | What it does | Where it does something else, and why |
 |---|---|---|
-| `/` | Goes to the filter or find box. `Esc` leaves the box. | PRs: the list is a web page, which has its own `/`. REST: the editor has the keys. Timesheet, Sidebar, Detail pane, Key sheet: no filter. |
+| `/` | Goes to the filter or find box. `Esc` leaves the box. | PRs: the list is a web page, which has its own `/`. REST: the editor has the keys. Timesheet, Sidebar, Detail pane, Key sheet, Unsaved text: no filter. |
 | `g g`, `G` | First and last item, or the ends of the text. | Board in the default style: `g` shows the graveyard. Timesheet: a week has a handful of lines. PRs: only while the web page has the keys. |
 | `Ctrl+D`, `Ctrl+U` | Half a page down and up. In a list without measured rows, ten items. | Timesheet: a week has a handful of lines. |
 | `d`, `u` | The same as `Ctrl+D` and `Ctrl+U`. | Board: `d d` closes a row and `u` updates the branch. Todo: due date and undo. Timesheet: day type and undo my changes. |
-| `Ctrl+F`, `Ctrl+B` | A page down and up in text: the Detail pane, Ask Claude, the Key sheet and a question. | Other pages and lists: Forward and Back in vim style. In the default style `Ctrl+B` collapses the sidebar and `Ctrl+F` does nothing. DevOps: `Ctrl+F` goes to the filter. Logs: find and bookmark. Search, Links: nothing, as a dialog has no Back. |
-| `]`, `[` | Next and previous tab. | Timesheet: the week after and before. DevOps: its views are on `Ctrl+PageDown` and `Ctrl+PageUp`. Todo, History, Settings, Sidebar, Ask Claude, Key sheet, Search, Links, REST list: no tabs. |
+| `Ctrl+F`, `Ctrl+B` | A page down and up in text: the Detail pane, Ask Claude, the Key sheet, Unsaved text and a question. | Other pages and lists: Forward and Back in vim style. In the default style `Ctrl+B` collapses the sidebar and `Ctrl+F` does nothing. DevOps: `Ctrl+F` goes to the filter. Logs: find and bookmark. Search, Links: nothing, as a dialog has no Back. |
+| `]`, `[` | Next and previous tab. | Timesheet: the week after and before. DevOps: its views are on `Ctrl+PageDown` and `Ctrl+PageUp`. Todo, History, Settings, Sidebar, Ask Claude, Key sheet, Search, Links, REST list, Unsaved text: no tabs. |
 
 - **A web page** (a web tab or PRs) takes `d`, `u`, `Ctrl+D`, `Ctrl+U`, `Ctrl+F` and `Ctrl+B` in vim style.
 - **A text box, the terminal and a code editor** keep every one of these keys for themselves.

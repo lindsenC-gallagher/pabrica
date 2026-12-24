@@ -64,11 +64,13 @@ fn text_whose_folder_is_gone_is_read_copied_and_deleted_without_quitting() {
             press("n c", cx);
             assert_eq!(copied(cx), "text of b.txt\nline two\n");
             // Typing changes nothing, and Esc in the question keeps the text.
-            press("x d escape", cx);
+            press("x delete escape", cx);
             assert_eq!(names(cx).len(), 3);
             press("c", cx);
             assert_eq!(copied(cx), "text of b.txt\nline two\n");
             press("d alt-d", cx);
+            assert_eq!(names(cx).len(), 3, "d is half a page down, as elsewhere");
+            press("delete alt-d", cx);
             assert_eq!(names(cx).len(), 2, "only the one on screen went");
             assert!(dialog_open(cx));
             press("c", cx);
@@ -76,9 +78,47 @@ fn text_whose_folder_is_gone_is_read_copied_and_deleted_without_quitting() {
             press("escape", cx);
             assert!(!dialog_open(cx) && names(cx).len() == 2);
             press(keys, cx);
-            press("d alt-d", cx);
+            press("delete alt-d", cx);
             assert!(!dialog_open(cx), "{style:?}: none left");
             assert_eq!(names(cx).len(), 1, "the one with a folder is kept");
+        }
+    });
+}
+
+#[test]
+fn half_a_page_in_unsaved_text_is_half_of_what_shows() {
+    big_stack(|| {
+        for style in STYLES {
+            let state = FakeState::sample();
+            let row = state.rows[0].id.clone();
+            let mut app = gpui::TestAppContext::single();
+            let (_, cx) = open_with(&mut app, state);
+            cx.update(|_, cx| keymap::apply(&Default::default(), style, cx));
+            let text: String = (0..300).map(|i| format!("line {i}\n")).collect();
+            let gone = std::path::Path::new("gone-for-a-test/a.txt");
+            cx.update(|_, cx| keep_for_test(gone, &row, &text, cx));
+            cx.dispatch_action(keymap::ShowUnsaved);
+            settle(cx);
+
+            let mut line = |keys: &str| {
+                cx.simulate_keystrokes(keys);
+                settle(cx);
+                cx.update(|window, cx| window.draw(cx).clear(cx));
+                cx.update(|_, cx| crate::stray::line_and_page(cx))
+            };
+            let (top, page) = line("g g");
+            assert_eq!(top, 0);
+            for (down, up) in [("d", "u"), ("ctrl-d", "ctrl-u")] {
+                let (at, _) = line(down);
+                assert!(
+                    at.abs_diff(page / 2) <= 1,
+                    "{style:?}: {down} {at} of {page}"
+                );
+                assert_eq!(line(up).0, 0, "{style:?}: {up}");
+            }
+            assert!(line("ctrl-f").0.abs_diff(page) <= 1, "{style:?}");
+            assert_eq!(line("ctrl-b").0, 0, "{style:?}");
+            assert_eq!(line("shift-g").0, 300, "{style:?}");
         }
     });
 }

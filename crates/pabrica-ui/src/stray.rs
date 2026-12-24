@@ -18,7 +18,7 @@ use gpui_component::{ActiveTheme as _, Sizable as _, WindowExt as _, h_flex, v_f
 
 use crate::ask;
 use crate::detail::files::path_of;
-use crate::keymap::{ActiveKeys, ShowUnsaved, display_keys, key_hint};
+use crate::keymap::{self, ActiveKeys, Jump, ShowUnsaved, display_keys, key_hint};
 use crate::recovery::{Lost, shown};
 use crate::unsaved::{drop_stray, strays};
 
@@ -43,15 +43,15 @@ fn bind(cx: &mut App) {
         KeyBinding::new("n", Next, c),
         KeyBinding::new("p", Prev, c),
         KeyBinding::new("c", Copy, c),
-        KeyBinding::new("d", Delete, c),
+        KeyBinding::new("delete", Delete, c),
         KeyBinding::new("escape", Close, c),
         KeyBinding::new("j", MoveDown, c),
         KeyBinding::new("k", MoveUp, c),
-        KeyBinding::new("ctrl-d", MovePageDown, c),
-        KeyBinding::new("ctrl-u", MovePageUp, c),
-        KeyBinding::new("g g", MoveToStart, c),
-        KeyBinding::new("shift-g", MoveToEnd, c),
+        KeyBinding::new("ctrl-f", MovePageDown, c),
+        KeyBinding::new("ctrl-b", MovePageUp, c),
     ]);
+    cx.bind_keys(keymap::jump_bindings(TEXT));
+    cx.bind_keys(keymap::half_bindings(TEXT));
 }
 
 /// The bar under the top bar, while there is such text I have not looked at.
@@ -198,6 +198,21 @@ fn open(window: &mut Window, cx: &mut App) {
             .child(div().h(height.max(px(160.0))).child(shown.clone()))
     });
     list.update(cx, |l, _| l.dialog = Some(id));
+    #[cfg(test)]
+    cx.set_global(Shown(list));
+}
+
+#[cfg(test)]
+struct Shown(Entity<StrayList>);
+#[cfg(test)]
+impl Global for Shown {}
+
+/// The line with the cursor, and how many lines show.
+#[cfg(test)]
+pub(crate) fn line_and_page(cx: &App) -> (usize, usize) {
+    let e = cx.global::<Shown>().0.read(cx).editor.read(cx);
+    let page = e.input_bounds().size.height / e.line_height().unwrap_or(px(20.0));
+    (e.cursor_position().line as usize, page as usize)
 }
 
 impl StrayList {
@@ -237,6 +252,21 @@ impl StrayList {
             None => self.show(self.at, window, cx),
         }
         cx.notify();
+    }
+
+    fn jump(&mut self, j: Jump, window: &mut Window, cx: &mut Context<Self>) {
+        let e = self.editor.read(cx);
+        let line = e.line_height().unwrap_or(px(20.0));
+        let half = (e.input_bounds().size.height / line / 2.0).max(1.0) as usize;
+        let (step, n): (Box<dyn gpui::Action>, _) = match j {
+            Jump::First => (Box::new(MoveToStart), 1),
+            Jump::Last => (Box::new(MoveToEnd), 1),
+            Jump::HalfDown => (Box::new(MoveDown), half),
+            Jump::HalfUp => (Box::new(MoveUp), half),
+        };
+        for _ in 0..n {
+            window.dispatch_action(step.boxed_clone(), cx);
+        }
     }
 
     fn copy(&mut self, cx: &mut Context<Self>) {
@@ -295,7 +325,7 @@ impl Render for StrayList {
                     .on_click(cx.listener(|l, _, _, cx| l.copy(cx))),
             )
             .child(
-                button("stray-delete", "Delete", "d")
+                button("stray-delete", "Delete", "delete")
                     .danger()
                     .on_click(cx.listener(|l, _, w, cx| l.ask_delete(w, cx))),
             );
@@ -311,7 +341,7 @@ impl Render for StrayList {
                 )
                 .child(div().text_sm().child(format!("{} of {count}", self.at + 1)));
         }
-        v_flex()
+        keymap::on_jumps(v_flex(), cx, Self::jump)
             .key_context(CONTEXT)
             .size_full()
             .gap_2()
