@@ -1703,8 +1703,8 @@ impl Command {
         ),
         m(
             "app.set_screen",
-            "GUI only: report what is on screen",
-            Access::Write,
+            "App window only: report what is on screen, with the text that is not saved",
+            Access::WindowOnly,
         ),
         m(
             "app.board_filter",

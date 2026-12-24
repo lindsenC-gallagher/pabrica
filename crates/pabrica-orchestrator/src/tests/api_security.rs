@@ -123,7 +123,11 @@ async fn a_socket_client_cannot_quit_over_unsaved_text() {
         err.message.contains("api.http, a reply to the agent"),
         "{err:?}"
     );
+    // Nor may it say that all is saved.
     context.unsaved.clear();
+    let err = sock.call(set(context.clone())).await.unwrap_err();
+    assert_eq!(err.code, ErrorCode::Forbidden);
+    assert!(sock.call(quit()).await.is_err());
     h.engine.call(set(context)).await.unwrap();
     assert_eq!(sock.call(quit()).await, Ok(Reply::Ok));
 }

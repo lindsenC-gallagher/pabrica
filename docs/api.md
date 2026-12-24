@@ -1419,7 +1419,7 @@ pabrica api app.set_actions '{"names":["pabrica::ShowTodo"]}'
 
 #### `app.set_screen`
 
-GUI only: report what is on screen. Changes state.
+App window only: report what is on screen, with the text that is not saved. Changes state.
 
 ```sh
 pabrica api app.set_screen '{"context":{"page":"todo","summary":"Todo"}}'
