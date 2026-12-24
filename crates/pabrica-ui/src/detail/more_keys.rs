@@ -65,6 +65,11 @@ pub(super) fn bind(pane: Stateful<Div>, cx: &mut Context<DetailPane>) -> Statefu
             cx.notify();
         }))
         .on_action(cx.listener(|p, _: &k::DraftComment, w, cx| p.draft_comment(w, cx)))
+        .on_action(cx.listener(|p, _: &k::PickFinding, _, cx| {
+            if let Some(i) = p.finding_at_cursor() {
+                p.tick_finding(i, cx)
+            }
+        }))
         .on_action(cx.listener(|p, _: &k::DraftReply, w, cx| p.draft_reply(w, cx)))
         .on_action(cx.listener(|p, _: &k::ToggleYolo, _, cx| {
             // Only where its chip shows.
@@ -277,10 +282,56 @@ impl DetailPane {
         }
     }
 
-    /// A review finding as a comment draft; a list when there are several.
-    fn draft_comment(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    /// The last finding that starts above the cursor, or else the first one.
+    fn finding_at_cursor(&self) -> Option<usize> {
+        let count = self.ghplus.findings.as_ref()?.items.len();
+        let origin = self.body_scroll.bounds().origin.y + self.body_scroll.offset().y;
+        let at = (self.ghplus.finding_at.iter())
+            .filter(|(i, b)| **i < count && f32::from(b.origin.y - origin) <= self.cursor.y + 1.)
+            .map(|(i, _)| *i)
+            .next_back();
+        at.or((count > 0).then_some(0))
+    }
+
+    pub(crate) fn ticked_findings(&self) -> Vec<&pabrica_core::ghplus::Finding> {
+        let all = self.ghplus.findings.iter().flat_map(|f| &f.items);
+        (all.enumerate())
+            .filter(|(i, _)| self.ghplus.picked.contains(i))
+            .map(|(_, f)| f)
+            .collect()
+    }
+
+    /// Review findings with these titles, as a review task leaves them.
+    #[cfg(test)]
+    pub(crate) fn findings_for_test(&mut self, titles: &[&str]) {
+        let items: Vec<_> = (titles.iter())
+            .map(|t| serde_json::json!({ "severity": "High", "title": t, "location": "a.rs:3" }))
+            .collect();
+        self.ghplus.findings = serde_json::from_value(serde_json::json!({
+            "row": "r", "task": "t", "at": "2026-12-23T00:00:00Z", "items": items,
+        }))
+        .ok();
+    }
+
+    pub(super) fn tick_finding(&mut self, i: usize, cx: &mut Context<Self>) {
+        let picked = &mut self.ghplus.picked;
+        if !picked.remove(&i) {
+            picked.insert(i);
+        }
+        cx.notify();
+    }
+
+    /// A comment draft for each finding I ticked. With none ticked, one finding from a list.
+    pub(super) fn draft_comment(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(s) = &self.pr_snap else { return };
         let pr = EntityRef::Pr(s.pr.clone());
+        let ticked = self.ticked_findings();
+        if !ticked.is_empty() {
+            let prompt = pabrica_core::ghplus::comments_prompt(&ticked);
+            self.ghplus.picked.clear();
+            cx.notify();
+            return remote::ask(&pr, Some(&prompt), "key", window, cx);
+        }
         let found = self.ghplus.findings.iter().flat_map(|f| &f.items);
         let items = found.map(|it| {
             let (pr, prompt) = (pr.clone(), it.comment_prompt());

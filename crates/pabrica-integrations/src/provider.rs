@@ -42,6 +42,14 @@ pub enum ProviderAction {
         thread_id: Option<String>,
         body: String,
     },
+    /// A review comment on `path` in the PR: on `line`, or on the whole file when `None`.
+    Comment {
+        pr: PrRef,
+        path: String,
+        line: Option<u32>,
+        start_line: Option<u32>,
+        body: String,
+    },
     /// Replaces the PR description.
     UpdateDescription {
         pr: PrRef,
@@ -56,6 +64,7 @@ impl ProviderAction {
             | ProviderAction::Merge { pr, .. }
             | ProviderAction::ResolveThread { pr, .. }
             | ProviderAction::Reply { pr, .. }
+            | ProviderAction::Comment { pr, .. }
             | ProviderAction::UpdateDescription { pr, .. } => pr,
         }
     }

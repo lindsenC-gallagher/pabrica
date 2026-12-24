@@ -63,13 +63,26 @@ pub fn parse_findings(md: &str) -> Option<Vec<Finding>> {
     Some(items)
 }
 
+/// What to ask Claude so it drafts a comment for each finding I picked.
+pub fn comments_prompt(picked: &[&Finding]) -> String {
+    let list: Vec<String> = picked.iter().map(|f| f.text()).collect();
+    format!(
+        "Draft a short review comment for each finding below, and for no other. Give each its own \
+         `pabrica-comment` block on the file and line it is about. Check the code first. If a finding \
+         is wrong, say so and propose nothing for it.\n\n{}",
+        list.join("\n\n")
+    )
+}
+
 impl Finding {
-    /// What to ask Claude so it drafts a comment for this finding on someone else's PR.
+    /// [`comments_prompt`] for this finding alone.
     pub fn comment_prompt(&self) -> String {
+        comments_prompt(&[self])
+    }
+
+    fn text(&self) -> String {
         format!(
-            "Draft a short review comment for this finding, as one `pabrica-reply` block. Check the \
-             code first; if the finding is wrong, say so and propose nothing.\n\n\
-             {sev}: {title} ({loc})\nProblem: {problem}\nRecommendation: {rec}",
+            "{sev}: {title} ({loc})\nProblem: {problem}\nRecommendation: {rec}",
             sev = self.severity,
             title = self.title,
             loc = self.location,
@@ -101,7 +114,10 @@ mod tests {
         assert!(parse_findings("no block").is_none());
         assert_eq!(parse_findings("```json\n[]\n```").unwrap(), vec![]);
         assert!(
-            f[0].comment_prompt().contains("pabrica-reply") && FINDINGS_NOTE.contains("findings")
+            f[0].comment_prompt().contains("pabrica-comment") && FINDINGS_NOTE.contains("findings")
         );
+        let two = comments_prompt(&[&f[0], &f[2]]);
+        assert!(two.contains("(a.rs:3)") && two.contains("Hmm"), "{two}");
+        assert!(!two.contains("Typo"), "only what I picked");
     }
 }

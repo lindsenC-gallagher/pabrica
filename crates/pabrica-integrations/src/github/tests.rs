@@ -1659,3 +1659,48 @@ async fn a_poll_hands_over_what_it_saw_of_each_pr_once() {
     assert!(seen[0].0 >= before, "when it was asked");
     assert!(gh.take_polled().is_empty());
 }
+
+#[tokio::test]
+async fn a_review_comment_goes_on_its_file_and_line() {
+    let url = "https://api.github.com/repos/acme/web/pulls/12";
+    let comment = |line, start_line| ProviderAction::Comment {
+        pr: pr("acme/web", 12),
+        path: "src/a.rs".into(),
+        line,
+        start_line,
+        body: "Could this be null?".into(),
+    };
+    for (action, want) in [
+        (
+            comment(Some(12), None),
+            serde_json::json!({ "line": 12, "side": "RIGHT" }),
+        ),
+        (
+            comment(Some(12), Some(10)),
+            serde_json::json!({ "line": 12, "side": "RIGHT", "start_line": 10, "start_side": "RIGHT" }),
+        ),
+        (
+            comment(None, None),
+            serde_json::json!({ "subject_type": "file" }),
+        ),
+    ] {
+        let fake = FakeTransport::new();
+        fake.on(Method::Get, url, json(200, r#"{"head":{"sha":"abc123"}}"#))
+            .on(Method::Post, &format!("{url}/comments"), json(201, "{}"));
+        provider(&fake).act(action).await.unwrap();
+        let sent = fake.requests().pop().unwrap();
+        let body: Value = serde_json::from_slice(sent.body.as_ref().unwrap()).unwrap();
+        let mut all = serde_json::json!({ "body": "Could this be null?", "path": "src/a.rs", "commit_id": "abc123" });
+        for (k, v) in want.as_object().unwrap() {
+            all[k] = v.clone();
+        }
+        assert_eq!(body, all);
+    }
+
+    let fake = FakeTransport::new();
+    fake.on(Method::Get, url, json(200, r#"{"head":{"sha":"abc123"}}"#))
+        .on(Method::Post, &format!("{url}/comments"), json(422, "{}"));
+    let e = provider(&fake).act(comment(Some(999), None)).await;
+    let e = e.unwrap_err().to_string();
+    assert!(e.contains("diff of the PR"), "{e}");
+}

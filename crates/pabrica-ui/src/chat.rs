@@ -295,17 +295,7 @@ fn posts_to(chat: Option<&Chat>) -> Option<(String, String)> {
 
 /// Asks for a draft again in plain words, as one block of the same kind (unslop, from gh-plus).
 fn plain_words_prompt(action: &pabrica_core::ProposedAction, draft: &str) -> String {
-    use pabrica_core::ProposedAction as A;
-    let info = match action {
-        A::Reply {
-            thread_id: Some(t), ..
-        } => format!("reply thread={t}"),
-        A::Reply {
-            thread_id: None, ..
-        } => "reply".into(),
-        A::Resolve { thread_id, .. } => format!("resolve thread={thread_id}"),
-        A::Description { .. } => "description".into(),
-    };
+    let info = action.block();
     format!(
         "Rewrite this draft in plain words for a developer who knows the product but has not read \
          this code. Lead with the main point. Short sentences, one idea each. Describe behaviour, not \

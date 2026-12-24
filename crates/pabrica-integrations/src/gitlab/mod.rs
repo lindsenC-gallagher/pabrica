@@ -878,6 +878,9 @@ impl Provider for GitlabProvider {
                 sent.map_err(after_post)?;
                 Ok(ActOutcome::Done)
             }
+            ProviderAction::Comment { .. } => Err(ProviderError::Other(
+                "pabrica cannot comment on a line on GitLab yet. Ask for a plain comment".into(),
+            )),
             ProviderAction::UpdateDescription { pr, body } => {
                 let url = self.mr_api(&pr, "");
                 let body = serde_json::json!({ "description": body });

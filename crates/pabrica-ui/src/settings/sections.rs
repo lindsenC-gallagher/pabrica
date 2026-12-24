@@ -424,6 +424,22 @@ impl SettingsPage {
                 FieldKind::Model,
                 window,
                 cx,
+            ))
+            .child(self.text_row(
+                "agents.comments.github",
+                "Comments on GitHub: skill or prompt",
+                "How Ask Claude writes PR comments. /gh-pr-comment uses that skill from your Claude skills folder. Any other text is the prompt itself. Blank uses a short built-in one. A new chat picks up a change.",
+                FieldKind::Plain,
+                window,
+                cx,
+            ))
+            .child(self.text_row(
+                "agents.comments.tfs",
+                "Comments on TFS: skill or prompt",
+                "The same for work items, such as /ado-comment.",
+                FieldKind::Plain,
+                window,
+                cx,
             ));
         let mode = self.choice(
             "agents.permission_mode",

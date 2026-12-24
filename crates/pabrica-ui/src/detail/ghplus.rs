@@ -20,6 +20,9 @@ use super::{DetailPane, DetailTarget};
 pub(crate) struct GhPlus {
     pr: Option<PrRef>,
     pub(super) findings: Option<PrFindings>,
+    /// The findings I ticked, and where each was drawn last.
+    pub(super) picked: std::collections::BTreeSet<usize>,
+    pub(super) finding_at: std::collections::BTreeMap<usize, gpui::Bounds<gpui::Pixels>>,
     files: Vec<DiffFile>,
     /// The head commit and base branch `files` was asked for, and when that failed.
     diff_of: Option<(String, String)>,
@@ -124,7 +127,12 @@ impl DetailPane {
                 }
                 let g = &mut this.ghplus;
                 if let Ok(Reply::Findings(f)) = findings {
-                    g.findings = f.map(|f| *f);
+                    let f = f.map(|f| *f);
+                    if f != g.findings {
+                        g.picked.clear();
+                        g.finding_at.clear();
+                    }
+                    g.findings = f;
                 }
                 match diff {
                     Some(Ok(Reply::Diff(d))) => g.files = ghplus::diff_files(&d.text),
@@ -308,16 +316,43 @@ pub(super) fn ghplus_view(pane: &DetailPane, pr: &EntityRef, cx: &mut Context<De
     }
 
     if let Some(f) = g.findings.as_ref().filter(|f| !f.items.is_empty()) {
-        out = out.child(section("Findings", cx));
+        let ticked = g.picked.len();
+        out = out.child(
+            h_flex()
+                .gap_2()
+                .flex_wrap()
+                .child(section("Findings", cx))
+                .child(crate::keymap::key_hint("M X"))
+                .child(
+                    div()
+                        .text_xs()
+                        .text_color(theme.muted_foreground)
+                        .child(words("ticks one".to_owned())),
+                )
+                .children((ticked > 0).then(|| {
+                    Button::new("pr-findings-draft")
+                        .label(match ticked {
+                            1 => "Draft 1 comment".to_owned(),
+                            n => format!("Draft {n} comments"),
+                        })
+                        .child(crate::keymap::key_hint("M C"))
+                        .small()
+                        .on_click(cx.listener(|p, _, w, cx| p.draft_comment(w, cx)))
+                })),
+        );
         for (i, it) in f.items.iter().enumerate() {
             let colour = match it.severity.as_str() {
                 "Critical" | "High" => theme.danger,
                 "Medium" => theme.warning,
                 _ => theme.muted_foreground,
             };
+            let tick = gpui_component::checkbox::Checkbox::new(("pr-finding-tick", i))
+                .checked(g.picked.contains(&i))
+                .on_click(cx.listener(move |p, _, _, cx| p.tick_finding(i, cx)));
             let mut head = h_flex()
                 .gap_1()
                 .flex_wrap()
+                .child(tick)
                 .child(long_chip(it.severity.clone(), colour))
                 .child(
                     div()
@@ -337,6 +372,13 @@ pub(super) fn ghplus_view(pane: &DetailPane, pr: &EntityRef, cx: &mut Context<De
             out = out.child(
                 v_flex()
                     .id(("pr-finding", i))
+                    .relative()
+                    .child(crate::reading_cursor::mark(
+                        cx,
+                        move |p: &mut DetailPane, b| {
+                            p.ghplus.finding_at.insert(i, b);
+                        },
+                    ))
                     .gap_0p5()
                     .child(head)
                     .child(div().text_sm().child(words(it.problem.clone())))

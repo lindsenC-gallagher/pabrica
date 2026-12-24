@@ -36,7 +36,7 @@ A button with words shows its key on itself. An icon shows it in the tooltip. In
 | New row | `Alt+1` to `Alt+6` pick the kind, `Alt+O` open the row that exists, `Ctrl+Enter` create |
 | Detail pane | `Shift+X` close the row, `Shift+A` pick the agent, `Ctrl+Shift+T` take over or hand back, `Ctrl+Shift+H` hand back a session with no terminal open, `Shift+Esc` drop what you type, `m n` drop the note that waits for the agent |
 | Detail pane, a task | `M Z` snooze a merge, `M O` what it waits on, `M A` accept the first decision |
-| Detail pane, a PR | `M D` check the description, `M W` check the work item, `M S` summarise, `M R` review, `M P` summary page, `M T` resolved threads, `M L` translations, `M C` draft a comment, `M Y` draft a reply |
+| Detail pane, a PR | `M D` check the description, `M W` check the work item, `M S` summarise, `M R` review, `M P` summary page, `M T` resolved threads, `M L` translations, `M X` tick a finding, `M C` draft a comment for each ticked finding, `M Y` draft a reply |
 | My waiting reply | `A` post, `E` edit, `B` throw away |
 | Chat | `1` to `9` ask a suggestion, `Alt+Y` / `Alt+N` allow or deny a call, `Alt+A` post a draft, `W` plain words, `B` reject it, `Y` copy, `C` context |
 | History | `Y` copy the link |

@@ -37,14 +37,25 @@ pub enum ProposedAction {
     Resolve { thread_id: String, body: String },
     /// A new PR description.
     Description { body: String },
+    /// A review comment on a file of the PR: on `line` (from `start_line` for a range), or on the
+    /// whole file when `None`.
+    Comment {
+        path: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        line: Option<u32>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        start_line: Option<u32>,
+        body: String,
+    },
 }
 
 impl ProposedAction {
     pub fn body(&self) -> &str {
         match self {
-            Self::Reply { body, .. } | Self::Resolve { body, .. } | Self::Description { body } => {
-                body
-            }
+            Self::Reply { body, .. }
+            | Self::Resolve { body, .. }
+            | Self::Comment { body, .. }
+            | Self::Description { body } => body,
         }
     }
 
@@ -60,6 +71,17 @@ impl ProposedAction {
                 body,
             },
             Self::Description { .. } => Self::Description { body },
+            Self::Comment {
+                path,
+                line,
+                start_line,
+                ..
+            } => Self::Comment {
+                path: path.clone(),
+                line: *line,
+                start_line: *start_line,
+                body,
+            },
         }
     }
 
@@ -74,6 +96,43 @@ impl ProposedAction {
             } => "New comment".into(),
             Self::Resolve { .. } => "Reply and resolve the thread".into(),
             Self::Description { .. } => "New PR description".into(),
+            Self::Comment { path, line, .. } => match (self.lines(), line) {
+                (Some(l), Some(_)) => format!("Comment on {path}:{l}"),
+                _ => format!("Comment on the file {path}"),
+            },
+        }
+    }
+
+    /// The lines a review comment is on, as `12` or `10-12`.
+    pub fn lines(&self) -> Option<String> {
+        match self {
+            Self::Comment {
+                line: Some(l),
+                start_line,
+                ..
+            } => Some(match start_line {
+                Some(s) => format!("{s}-{l}"),
+                None => l.to_string(),
+            }),
+            _ => None,
+        }
+    }
+
+    /// The info string of the block that proposes this, after `pabrica-`.
+    pub fn block(&self) -> String {
+        match self {
+            Self::Reply {
+                thread_id: Some(t), ..
+            } => format!("reply thread={t}"),
+            Self::Reply {
+                thread_id: None, ..
+            } => "reply".into(),
+            Self::Resolve { thread_id, .. } => format!("resolve thread={thread_id}"),
+            Self::Description { .. } => "description".into(),
+            Self::Comment { path, .. } => match self.lines() {
+                Some(l) => format!("comment line={l} file={path}"),
+                None => format!("comment file={path}"),
+            },
         }
     }
 
@@ -81,7 +140,7 @@ impl ProposedAction {
         match self {
             Self::Reply { thread_id, .. } => thread_id.as_deref(),
             Self::Resolve { thread_id, .. } => Some(thread_id),
-            Self::Description { .. } => None,
+            Self::Description { .. } | Self::Comment { .. } => None,
         }
     }
 }
@@ -148,6 +207,9 @@ fn open_fence(line: &str) -> Option<(usize, &str)> {
 }
 
 fn action(info: &str, body: String) -> Option<ProposedAction> {
+    if let Some(at) = info.strip_prefix("comment ") {
+        return comment(at, body);
+    }
     let mut words = info.split_whitespace();
     let kind = words.next()?;
     let thread = words
@@ -166,6 +228,33 @@ fn action(info: &str, body: String) -> Option<ProposedAction> {
         "description" if !body.is_empty() => Some(ProposedAction::Description { body }),
         _ => None,
     }
+}
+
+/// `line=12 file=src/a.rs`, `line=10-12 file=...` or `file=...`. The path is last, so it may hold spaces.
+fn comment(at: &str, body: String) -> Option<ProposedAction> {
+    let (before, path) = at.split_once("file=")?;
+    let path = path.trim().trim_matches('"').replace('\\', "/");
+    if path.is_empty() || body.is_empty() {
+        return None;
+    }
+    let (line, start_line) = match before.trim() {
+        "" => (None, None),
+        l => {
+            let l = l.strip_prefix("line=")?;
+            let (from, to) = l.split_once('-').unwrap_or((l, l));
+            let (from, to): (u32, u32) = (from.parse().ok()?, to.parse().ok()?);
+            if from == 0 || from > to {
+                return None;
+            }
+            (Some(to), (from < to).then_some(from))
+        }
+    };
+    Some(ProposedAction::Comment {
+        path,
+        line,
+        start_line,
+        body,
+    })
 }
 
 /// The disclaimer every AI-drafted post ends with, e.g. `*🤖 Generated with Claude Code (Claude Opus xHigh)*`.
@@ -243,6 +332,32 @@ pub fn description_opted_out(body: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_comment_block_names_its_file_and_line_and_reads_back_the_same() {
+        let read = |info: &str| take_proposals(&format!("````pabrica-{info}\nHm.\n````")).1;
+        for (info, label) in [
+            ("comment line=12 file=src/a.rs", "Comment on src/a.rs:12"),
+            (
+                "comment line=10-12 file=my docs/a b.md",
+                "Comment on my docs/a b.md:10-12",
+            ),
+            ("comment file=src/a.rs", "Comment on the file src/a.rs"),
+        ] {
+            let got = read(info);
+            assert_eq!(got[0].label(), label);
+            assert_eq!(got[0].block(), info);
+            assert_eq!(got[0].with_body("Hm.".into()), got[0]);
+        }
+        for bad in [
+            "comment line=12",
+            "comment line=0 file=a",
+            "comment line=9-3 file=a",
+            "comment line=x file=a",
+        ] {
+            assert!(read(bad).is_empty(), "{bad} stays as text");
+        }
+    }
 
     #[test]
     fn proposal_blocks_leave_the_answer_and_become_cards() {

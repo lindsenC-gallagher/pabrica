@@ -533,6 +533,7 @@ pub(crate) fn effect(e: &crate::state::Effect, at: Timestamp) -> ActionRecord {
                 P::Merge { .. } => "merge",
                 P::ResolveThread { .. } => "resolve_thread",
                 P::Reply { .. } => "reply",
+                P::Comment { .. } => "comment",
                 P::UpdateDescription { .. } => "update_description",
             };
             let target = EntityRef::Pr(a.pr().clone()).key();

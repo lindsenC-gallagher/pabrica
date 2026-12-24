@@ -22,6 +22,8 @@ mod clicks;
 mod cursor;
 #[path = "keyboard_tests/every_page.rs"]
 mod every_page;
+#[path = "keyboard_tests/findings.rs"]
+mod findings;
 #[path = "keyboard_tests/forms.rs"]
 mod forms;
 #[path = "keyboard_tests/item_menu.rs"]

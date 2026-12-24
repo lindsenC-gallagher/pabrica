@@ -420,6 +420,7 @@ pub fn kind_path(map: &str, kind: TaskKind) -> String {
 pub fn is_long_text(path: &str) -> bool {
     path.ends_with(".init_prompt")
         || path.starts_with("agents.instructions.")
+        || path.starts_with("agents.comments.")
         || (path.starts_with("verification.") && path.ends_with(".notes"))
 }
 
@@ -667,6 +668,8 @@ pub const CONTROLLED: &[&str] = &[
     "agents.clean_session.**",
     "agents.skills.**",
     "agents.instructions.**",
+    "agents.comments.github",
+    "agents.comments.tfs",
     "pipelines.**",
     "verification",
     "verification.environments.*.name",

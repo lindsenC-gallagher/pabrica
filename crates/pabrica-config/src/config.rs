@@ -445,6 +445,8 @@ pub struct AgentsConfig {
     /// Extra instructions per task kind, added to the end of the built-in prompt.
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub instructions: BTreeMap<TaskKind, String>,
+    /// How Ask Claude writes comments.
+    pub comments: CommentsConfig,
     /// Permission rules (`--allowedTools`) for task sessions on my own code.
     pub allowed_tools: Vec<String>,
     /// Hosts a YOLO row's agents may `WebFetch` without asking, e.g. `docs.rs`; empty means always ask.
@@ -467,9 +469,30 @@ impl Default for AgentsConfig {
             clean_session: BTreeMap::new(),
             skills: BTreeMap::new(),
             instructions: BTreeMap::new(),
+            comments: CommentsConfig::default(),
             allowed_tools: Vec::new(),
             web_hosts: Vec::new(),
             devcontainer_idle_mins: 5,
+        }
+    }
+}
+
+/// How comments are written, per host: `/name` is one of my Claude skills, anything else is the
+/// instructions themselves.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct CommentsConfig {
+    /// On GitHub and GitLab.
+    pub github: String,
+    /// On TFS and Azure DevOps.
+    pub tfs: String,
+}
+
+impl Default for CommentsConfig {
+    fn default() -> Self {
+        Self {
+            github: "/gh-pr-comment".into(),
+            tfs: "/ado-comment".into(),
         }
     }
 }

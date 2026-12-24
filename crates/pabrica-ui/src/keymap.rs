@@ -260,6 +260,7 @@ pub mod detail {
             ResolvedThreads,
             Translations,
             DraftComment,
+            PickFinding,
             DraftReply,
             DropNote,
             ToggleYolo
@@ -1504,7 +1505,15 @@ pub static SHORTCUTS: &[Shortcut] = &[
         Some(DETAIL),
         || Box::new(detail::DraftComment),
         DETAIL_GROUP,
-        "PR: draft a comment for a review finding",
+        "PR: draft a comment for each ticked review finding, or for one you pick",
+        false,
+    ),
+    s(
+        "m x",
+        Some(DETAIL),
+        || Box::new(detail::PickFinding),
+        DETAIL_GROUP,
+        "PR: tick the review finding at the cursor",
         false,
     ),
     s(

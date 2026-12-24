@@ -501,6 +501,14 @@ impl Provider for DemoGithub {
                     d.comments.push(c);
                 }
             },
+            ProviderAction::Comment {
+                path, line, body, ..
+            } => {
+                let at = line.map_or(path.clone(), |l| format!("{path}:{l}"));
+                let body = format!("On {at}\n\n{body}");
+                let c = comment(DEMO_LOGIN, &body, now, &d.snapshot.url, d.comments.len());
+                d.comments.push(c);
+            }
             ProviderAction::UpdateDescription { body, .. } => d.body_md = body,
         }
         d.snapshot.open_threads = open_threads(d);

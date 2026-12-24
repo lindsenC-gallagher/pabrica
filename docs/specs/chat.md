@@ -180,7 +180,7 @@ Each PR and work item has its own chat, kept with the others. Claude drafts what
 
 1. `chat.for { target }` returns the chat whose `Chat.subject` is that PR or work item, or makes one titled `PR o/app#7` or `Work item 1234`.
 2. Each turn of a subject chat starts with a line naming the item and the `pr.get`, `pr.diff` or `workitem.get` call that reads it. The system prompt says how to write drafts.
-3. Claude writes each draft as a fenced block, opened with four backticks: `pabrica-reply thread=<id>`, `pabrica-reply`, `pabrica-resolve thread=<id>` or `pabrica-description`.
+3. Claude writes each draft as a fenced block, opened with four backticks: `pabrica-reply thread=<id>`, `pabrica-comment line=<n> file=<path>`, `pabrica-reply`, `pabrica-resolve thread=<id>` or `pabrica-description`.
 4. When the turn ends, `core::take_proposals` takes the blocks out of the answer. Each becomes a `Proposal` on the `ChatMessage`, with the footer (`core::ai_footer`). In a board-wide chat the blocks stay as text.
 5. `chat.approve { chat, message, proposal, approve, body }` is app-window only. Reject marks the card. Approve posts through the subject's provider (`chat::post`), with your edited `body` and the footer, then sends `ChatDeltaKind::Proposal` with the new state and refreshes the PR.
 6. A card remembers the PR on screen when you asked (`Proposal.about`). When that differs from the chat's own PR, Post is refused, the message names both PRs, and nothing is posted. Test: `a_card_asked_for_on_another_prs_page_is_not_posted`.
@@ -189,6 +189,7 @@ Each PR and work item has its own chat, kept with the others. Claude drafts what
 | Card | PR | Work item |
 |---|---|---|
 | `pabrica-reply thread=<id>` | `ProviderAction::Reply` on the thread | refused |
+| `pabrica-comment line=<n> file=<path>` | `ProviderAction::Comment`, a review comment on that line. `line=10-12` is a range, no `line` is the whole file | refused |
 | `pabrica-reply` | `ProviderAction::Reply`, a PR comment | `update_work_item` with only a comment (HTML) |
 | `pabrica-resolve thread=<id>` | `ProviderAction::ResolveThread`; an empty body only resolves | refused |
 | `pabrica-description` | `ProviderAction::UpdateDescription`, after a fresh read | refused |
@@ -201,6 +202,15 @@ Each PR and work item has its own chat, kept with the others. Claude drafts what
 - The footer is added once: a body that already says "Generated with Claude Code" is left as is.
 
 **Tests:** `a_pr_has_one_chat_that_drafts_a_reply_i_edit_and_post`, `only_the_window_posts_a_card_and_a_rejected_one_posts_nothing`, `a_protected_description_is_never_overwritten`, `a_board_chat_keeps_its_blocks_as_text` (engine, `chat_tests.rs`), and the `proposal` tests in core.
+
+**Review comments (your decisions of 2026-12-24).**
+
+- **You pick the findings.** Each finding on the PR pane has a tick box. `M X` ticks the one at the cursor. `M C`, or **Draft comments**, asks Claude for the ticked ones only. With none ticked, `M C` shows the list and you pick one. Asked for comments with no finding named, Claude lists them and asks which.
+- **Each remark goes on its file and line.** It gets its own `pabrica-comment` card and its own **Post**. Remarks are never put together in one big comment. GitHub takes only lines that the diff shows, and the card says so when it refuses. GitLab cannot do this yet.
+- **How comments are written is a setting:** `agents.comments.github` and `agents.comments.tfs`. `/name` is one of your Claude skills, and any other text is the prompt itself. The defaults are `/gh-pr-comment` and `/ado-comment`. pabrica reads the text of the skill into the system prompt (`pabrica_agents::comment_rules`). It does not run the skill, because a skill can switch the model and ask to post. Blank, or a skill that is not there, uses a short built-in text.
+- **A long answer is folded.** Over 8 lines, a GitHub comment has a one-line answer and the rest in `<details>`, as gh-plus did. The `gh-pr-comment` skill and the built-in text both say so.
+
+Tests: `m_x_ticks_findings_and_m_c_drafts_a_comment_for_the_ticked_ones_only`, `a_review_comment_goes_on_its_file_and_line`, `a_comment_block_names_its_file_and_line_and_reads_back_the_same`, `comment_rules_come_from_a_skill_a_prompt_or_the_built_in_text`.
 
 **`@claude` on a TFS work item (2026-12-20).** It answers inside your comment, through pabrica:
 

@@ -248,6 +248,7 @@ fn every_action_is_marked_for_the_api_or_the_window() {
         "detail::Review",
         "detail::SummaryPage",
         "detail::DraftComment",
+        "detail::PickFinding",
         "detail::DraftReply",
         "detail::DropNote",
         "devops::NewPrometheus",

@@ -1123,10 +1123,10 @@ person the link of the row and stop there. Do not change the code from this chat
 file never does.";
 
 /// Tells Claude what pabrica is, how to act inside it, and where the person's repos are.
-pub(crate) fn system_prompt(clones: &[crate::clones::Clone]) -> String {
+pub(crate) fn system_prompt(clones: &[crate::clones::Clone], comments: &str) -> String {
     let own = clones.iter().any(|c| c.name == crate::state::PABRICA_REPO);
     let own = if own { SELF_IMPROVE } else { "" };
-    format!("{}{own}{}", RULES, crate::clones::brief(clones))
+    format!("{}{comments}{own}{}", RULES, crate::clones::brief(clones))
 }
 
 const RULES: &str = "You are the pabrica assistant, the \"Ask Claude\" panel inside pabrica. pabrica is a \
@@ -1167,6 +1167,9 @@ resolved thread or a new PR description, write each draft as a fenced block in y
 opened and closed with four backticks so code blocks inside it stay whole. pabrica shows it \
 as a card the person can edit, then post or reject. The info string says what it is:
   - `pabrica-reply thread=<review thread id>`: a reply on a review thread.
+  - `pabrica-comment line=<n> file=<path>`: a review comment on that line of the new version of the \
+file. `line=<first>-<last>` takes a range. The line must be in the diff. Without `line` it is about the \
+whole file. The path comes last.
   - `pabrica-reply`: a new comment on the PR or work item.
   - `pabrica-resolve thread=<review thread id>`: reply (the body may be empty) and resolve the thread.
   - `pabrica-description`: a whole new PR description.
@@ -1174,6 +1177,10 @@ as a card the person can edit, then post or reject. The info string says what it
 ````pabrica-reply thread=PRRT_kwDOabc
 Good catch. Fixed in the next commit.
 ````
+- A remark about code is a `pabrica-comment` on its file and line, one block for each remark. Never put \
+several remarks in one big comment. A plain `pabrica-reply` on a PR is only for what fits no file.
+- The person picks which review findings become comments. Draft only for the ones they named. When \
+they name none, list the findings and ask which.
 - Review thread ids are the `id` of each thread in `pr.get`.
 - Write drafts in plain words, as the person would say them. Do not add an AI footer: pabrica adds it.
 - Never propose a new description when the current one asks to be left alone \
@@ -1224,6 +1231,21 @@ pub async fn post(
                 body,
             }
         }
+        (
+            EntityRef::Pr(pr),
+            ProposedAction::Comment {
+                path,
+                line,
+                start_line,
+                ..
+            },
+        ) => ProviderAction::Comment {
+            pr,
+            path,
+            line,
+            start_line,
+            body,
+        },
         (EntityRef::Pr(pr), ProposedAction::Description { .. }) => {
             // Read it fresh: the person may have protected it since Claude drafted.
             let now = provider
@@ -1682,7 +1704,7 @@ mod tests {
 
     #[test]
     fn the_prompt_asks_for_pabrica_links() {
-        let p = system_prompt(&[]);
+        let p = system_prompt(&[], "");
         assert!(p.contains("pabrica://row/<id>") && p.contains("pabrica://task/<id>"));
         assert!(p.contains("pabrica api"));
         assert!(!p.contains("Research in a repo") && !p.contains("\"kind\":\"pabrica\""));
@@ -1695,8 +1717,8 @@ mod tests {
             path: format!("C:/Dev/{name}").into(),
             branch: None,
         };
-        let p = system_prompt(&[clone("shop"), clone("pabrica")]);
+        let p = system_prompt(&[clone("shop"), clone("pabrica")], "");
         assert!(p.contains("\"kind\":\"pabrica\"") && p.contains("  - shop: C:/Dev/shop (main)"));
-        assert!(!system_prompt(&[clone("shop")]).contains("\"kind\":\"pabrica\""));
+        assert!(!system_prompt(&[clone("shop")], "").contains("\"kind\":\"pabrica\""));
     }
 }

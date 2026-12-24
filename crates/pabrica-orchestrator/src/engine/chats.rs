@@ -43,6 +43,7 @@ impl Core {
         let (deps, tx) = (self.deps.clone(), self.tx.clone());
         // Bound to the chat: the API server holds what the chat starts to this token.
         let token = self.state.session_token(&l.session);
+        let on_pr = matches!(self.chats.subject(&l.chat), Some(EntityRef::Pr(_)));
         tokio::spawn(async move {
             let cfg = deps.config.current();
             // Chats run in a scratch folder: they read and change pabrica, not code.
@@ -57,7 +58,16 @@ impl Core {
                 model: crate::chat::chat_model(&cfg.agents.chat_model),
                 effort: cfg.agents.chat_effort.map(|e| e.as_str().to_owned()),
                 prompt: l.prompt,
-                system_append: crate::chat::system_prompt(&crate::clones::list(&cfg)),
+                system_append: crate::chat::system_prompt(
+                    &crate::clones::list(&cfg),
+                    &pabrica_agents::comment_rules(
+                        match on_pr {
+                            true => &cfg.agents.comments.github,
+                            false => &cfg.agents.comments.tfs,
+                        },
+                        pabrica_agents::skills_root().as_deref(),
+                    ),
+                ),
                 permission_mode: PermissionMode::Default,
                 untrusted: false,
                 skill_plugin: None,

@@ -32,6 +32,38 @@ pub fn named_skills<'a>(text: &str, names: &'a [String]) -> Vec<&'a String> {
         .collect()
 }
 
+/// Used when the setting is blank or names a skill that is not there.
+const COMMENT_RULES: &str = "Be kind and brief. Say the main point first. When a comment for GitHub is \
+longer than 8 lines, put a one-line answer first and the rest inside \
+`<details><summary>...</summary>`, with an empty line after the summary.";
+
+/// What Ask Claude is told about writing comments: the text of the skill `setting` names (`/name`),
+/// or `setting` itself. The text goes in as it is, as a skill that runs may switch the model.
+pub fn comment_rules(setting: &str, root: Option<&Path>) -> String {
+    let set = setting.trim();
+    let rules = match set.strip_prefix('/') {
+        Some(name) => root
+            .filter(|_| !name.contains(['/', '\\', '.']))
+            .and_then(|r| std::fs::read_to_string(r.join(name).join("SKILL.md")).ok())
+            .map(|md| without_frontmatter(&md).trim().to_owned()),
+        None => Some(set.to_owned()),
+    };
+    let rules = rules.filter(|r| !r.is_empty());
+    let rules = rules.as_deref().unwrap_or(COMMENT_RULES);
+    format!(
+        "\n\nHow the person wants comments written. Use this for the wording, length and layout of every \
+         draft. Leave out its steps about tools, posting and permission, and the AI footer: pabrica \
+         does those.\n<comment-rules>\n{rules}\n</comment-rules>"
+    )
+}
+
+fn without_frontmatter(md: &str) -> &str {
+    let Some(rest) = md.strip_prefix("---") else {
+        return md;
+    };
+    rest.split_once("\n---").map_or(md, |(_, body)| body)
+}
+
 /// Builds the plugin in `out`: `skill` plus the skills its own files name directly (not theirs in
 /// turn, which would pull in nearly every skill). `None` when `root` has no such skill.
 pub fn build_skill_plugin(
@@ -86,6 +118,22 @@ fn copy_dir(from: &Path, to: &Path) -> std::io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn comment_rules_come_from_a_skill_a_prompt_or_the_built_in_text() {
+        let dir = std::env::temp_dir().join(format!("pabrica-rules-{}", std::process::id()));
+        std::fs::create_dir_all(dir.join("my-comments")).unwrap();
+        let md = "---\nname: my-comments\nmodel: haiku\n---\n\n## Tone\nFold long answers.\n";
+        std::fs::write(dir.join("my-comments").join("SKILL.md"), md).unwrap();
+        let of = |s: &str| comment_rules(s, Some(&dir));
+        assert!(of("/my-comments").contains("<comment-rules>\n## Tone\nFold long answers.\n<"));
+        assert!(!of("/my-comments").contains("haiku"));
+        assert!(of("Two lines at most.").contains("\nTwo lines at most.\n"));
+        for none in ["", "/not-there", "/../my-comments"] {
+            assert!(of(none).contains("<details>"), "{none}");
+        }
+        std::fs::remove_dir_all(dir).unwrap();
+    }
 
     #[test]
     fn a_skill_names_others_in_backticks_or_as_a_slash_command() {

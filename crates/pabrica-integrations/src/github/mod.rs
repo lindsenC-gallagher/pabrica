@@ -1029,6 +1029,42 @@ impl Provider for GithubProvider {
                 sent.map_err(after_post)?;
                 Ok(ActOutcome::Done)
             }
+            ProviderAction::Comment {
+                pr,
+                path,
+                line,
+                start_line,
+                body,
+            } => {
+                let url = self.api(&format!("/repos/{}/pulls/{}", pr.repo, pr.number));
+                let now: serde_json::Value =
+                    self.client.get_json(CachedRequest::new(&url)).await?.value;
+                let mut req = serde_json::json!({
+                    "body": body, "path": path, "commit_id": now["head"]["sha"],
+                });
+                match line {
+                    Some(l) => {
+                        req["line"] = l.into();
+                        req["side"] = "RIGHT".into();
+                    }
+                    None => req["subject_type"] = "file".into(),
+                }
+                if let Some(s) = start_line {
+                    req["start_line"] = s.into();
+                    req["start_side"] = "RIGHT".into();
+                }
+                let url = format!("{url}/comments");
+                match self.client.send(Method::Post, &url, Some(&req)).await {
+                    Ok(_) => Ok(ActOutcome::Done),
+                    Err(crate::HttpError::Status { status: 422, .. }) => {
+                        Err(ProviderError::Other(
+                            "GitHub takes a comment only on a file and line that the diff of the PR shows"
+                                .into(),
+                        ))
+                    }
+                    Err(e) => Err(after_post(e)),
+                }
+            }
             ProviderAction::UpdateDescription { pr, body } => {
                 let url = self.api(&format!("/repos/{}/pulls/{}", pr.repo, pr.number));
                 let body = serde_json::json!({ "body": body });
