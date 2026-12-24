@@ -142,6 +142,21 @@ async fn a_chat_shows_one_plan_for_all_and_my_yes_runs_exactly_that() {
 }
 
 #[tokio::test]
+async fn a_field_in_another_case_shows_its_old_value() {
+    let h = H::new();
+    set(&h, 1, 3, "New");
+    let (_, _client) = chatting(&h).await;
+    let mut c = change(1, "Active", None);
+    c.fields = [("system.state".to_owned(), "Active".to_owned())].into();
+    h.driver.emit(0, bash("w1", &typed(&[c])));
+    let (_, text) = plan(&h).await;
+    assert!(
+        text.contains("system.state: \"New\" -> \"Active\""),
+        "{text}"
+    );
+}
+
+#[tokio::test]
 async fn a_plan_that_no_longer_fits_or_has_more_in_it_asks_again() {
     let h = H::new();
     set(&h, 1, 3, "New");

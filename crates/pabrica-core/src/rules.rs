@@ -954,7 +954,7 @@ fn check_changes(items: &[crate::model::WorkItemChange]) -> Result<(), EngineErr
         if c.fields.is_empty() && c.comment.is_none() {
             return bad(format!("work item {n} has no change"));
         }
-        for f in c.fields.keys() {
+        for (n_before, f) in c.fields.keys().enumerate() {
             let plain = |c: char| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-');
             if !f.contains('.') || !f.chars().all(plain) {
                 return bad(format!(
@@ -963,6 +963,11 @@ fn check_changes(items: &[crate::model::WorkItemChange]) -> Result<(), EngineErr
             }
             if f.eq_ignore_ascii_case("System.History") {
                 return bad("put a comment in `comment`, not in System.History".into());
+            }
+            // The server ignores case, so two spellings are one field.
+            let mut before = c.fields.keys().take(n_before);
+            if before.any(|b| b.eq_ignore_ascii_case(f)) {
+                return bad(format!("{f} is there twice on {n}"));
             }
         }
     }
@@ -2301,6 +2306,10 @@ mod tests {
         ] {
             assert!(!ok(bad.clone()), "{bad:?}");
         }
+        let mut twice = one(1, "System.State", None);
+        assert!(ok(vec![twice.clone()]));
+        twice.fields.insert("system.state".into(), "y".into());
+        assert!(!ok(vec![twice]), "one field in two spellings");
     }
 
     #[test]

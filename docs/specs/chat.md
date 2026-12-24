@@ -133,7 +133,7 @@ pub trait ProvidesContext {
 
 **A plan before any write to TFS (2026-12-24).** Everything a chat changes in TFS or Azure DevOps goes through one call, `workitem.change`.
 
-- **The plan:** one question for the whole request. It names each work item with its number and title, each field with its old and new value, and the full text of each comment with the AI footer.
+- **The plan:** one question for the whole request. It names each work item with its number and title, each field with its old and new value, and the full text of each comment with the AI footer. The case of a field name does not matter, and one field in two spellings is refused.
 - **My yes** runs exactly that plan. The work items are read again first. If a title or a planned field changed, or the call has more in it, pabrica asks again with the new plan. Each write also tells the server which revision it is for, so a change in between makes it fail.
 - **The question waits as long as the chat does.** It comes before Claude's command starts, so the time limit of the command cannot end it. It goes away when the chat stops. "Allow changes without asking" does not skip it.
 - **A write that fails** stops the rest. Claude is told which work items were changed and which were not tried.

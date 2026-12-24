@@ -266,8 +266,11 @@ fn stopped_at(ids: &[u64], n: usize, error: &str) -> String {
     )
 }
 
+/// The server ignores the case of a field name, so the plan does too.
 fn old<'a>(has: &'a WorkItemFields, field: &str) -> &'a str {
-    has.fields.get(field).map_or("", String::as_str)
+    let mut fields = has.fields.iter();
+    let found = fields.find(|(f, _)| f.eq_ignore_ascii_case(field));
+    found.map_or("", |(_, v)| v)
 }
 
 /// Every work item with its number and title, each field with its old and new value, and each
