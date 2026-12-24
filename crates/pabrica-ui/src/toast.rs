@@ -690,6 +690,9 @@ impl ToastStack {
                 div()
                     .text_sm()
                     .text_color(theme.muted_foreground)
+                    // The whole text is in the notifications.
+                    .line_clamp(6)
+                    .text_ellipsis()
                     .child(n.body.clone()),
             );
         }

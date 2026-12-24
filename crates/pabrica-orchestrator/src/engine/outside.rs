@@ -165,7 +165,7 @@ impl State {
                 row(id)
             ),
             RowClose { id } => format!(
-                "close {}\nIts open tasks are cancelled, and its agents stop.",
+                "close {}\nIts agents stop, and nothing works on its open tasks after that.",
                 row(id)
             ),
             RowReopen { id } => format!("reopen {}\n{AGENTS_START}", row(id)),

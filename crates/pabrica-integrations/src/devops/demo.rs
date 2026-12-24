@@ -238,6 +238,21 @@ impl LogsApi for DemoLogs {
         out.truncate(limit as usize);
         Ok(out)
     }
+    /// A run every five minutes: two passed, then failed ones, then passed again.
+    async fn canary_runs(
+        &self,
+        _: &CloudWatchSource,
+        _: &str,
+    ) -> Result<Vec<pabrica_core::devops::CanaryRun>, String> {
+        let now = chrono::Utc::now();
+        let run = |i: i64| pabrica_core::devops::CanaryRun {
+            at: now - chrono::Duration::minutes(5 * i + 1),
+            passed: Some(!(2..5).contains(&i)),
+            reason: ((2..5).contains(&i))
+                .then(|| "Timed out after 30 s at the sign-in page".into()),
+        };
+        Ok((0..12).map(run).collect())
+    }
     async fn probe(&self, _: &CloudWatchSource) -> Result<(), String> {
         Ok(())
     }

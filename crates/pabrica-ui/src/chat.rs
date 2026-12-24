@@ -407,6 +407,24 @@ impl Conversation {
         self.error = None;
     }
 
+    /// Ties a just-created chat to these messages, so its deltas apply.
+    pub fn adopt(&mut self, id: &ChatId) {
+        if self.chat.is_some() {
+            return;
+        }
+        self.chat = Some(Chat {
+            id: id.clone(),
+            title: "New chat".into(),
+            session: Default::default(),
+            allow_writes: false,
+            updated_at: chrono::Utc::now(),
+            subject: None,
+        });
+        for m in &mut self.messages {
+            m.chat = id.clone();
+        }
+    }
+
     /// Applies one streamed piece. Returns true when the answer finished.
     pub fn apply(&mut self, chat: &ChatId, delta: &ChatDeltaKind) -> bool {
         if self.id() != Some(chat) {
@@ -1222,15 +1240,7 @@ impl ChatPanel {
         self.scroll.scroll_to_bottom();
         cx.notify();
         cx.spawn(async move |this, cx| {
-            let chat = match existing {
-                Some(id) => Ok(id),
-                None => match engine.call(Command::ChatCreate).await {
-                    Ok(Reply::Created { id }) => Ok(ChatId::from(id)),
-                    Ok(Reply::Chat(d)) => Ok(d.chat.id),
-                    other => Err(describe(other)),
-                },
-            };
-            let chat = match chat {
+            let chat = match chat_id(&engine, existing).await {
                 Ok(id) => {
                     let _ = this.update(cx, |this, _| this.adopt(&id));
                     id
@@ -1255,19 +1265,7 @@ impl ChatPanel {
     /// Ties a just-created chat to the conversation shown, so its deltas apply.
     fn adopt(&mut self, id: &ChatId) {
         self.new = false;
-        if self.convo.chat.is_none() {
-            self.convo.chat = Some(Chat {
-                id: id.clone(),
-                title: "New chat".into(),
-                session: Default::default(),
-                allow_writes: false,
-                updated_at: chrono::Utc::now(),
-                subject: None,
-            });
-            for m in &mut self.convo.messages {
-                m.chat = id.clone();
-            }
-        }
+        self.convo.adopt(id);
     }
 
     fn fail(&mut self, message: String, cx: &mut Context<Self>) {
@@ -2087,6 +2085,21 @@ impl ChatPanel {
                     .child(create_row)
                     .child(send_bg),
             )
+    }
+}
+
+/// The chat with this id, or a new one.
+pub(crate) async fn chat_id(
+    engine: &EngineHandle,
+    existing: Option<ChatId>,
+) -> Result<ChatId, String> {
+    match existing {
+        Some(id) => Ok(id),
+        None => match engine.call(Command::ChatCreate).await {
+            Ok(Reply::Created { id }) => Ok(ChatId::from(id)),
+            Ok(Reply::Chat(d)) => Ok(d.chat.id),
+            other => Err(describe(other)),
+        },
     }
 }
 

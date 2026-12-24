@@ -12,6 +12,8 @@ use aws_sdk_cloudwatchlogs::config::Region;
 use aws_sdk_cloudwatchlogs::error::DisplayErrorContext;
 use aws_sdk_cloudwatchlogs::types::{OrderBy, QueryStatus};
 use pabrica_config::CloudWatchSource;
+use pabrica_core::Timestamp;
+use pabrica_core::devops::CanaryRun;
 use tokio::sync::Mutex;
 
 use super::{InsightsRequest, InsightsRow, LogsApi, RawEvent};
@@ -36,17 +38,21 @@ impl AwsLogs {
         if let Some(c) = map.get(&key) {
             return c.clone();
         }
-        let mut loader = aws_config::defaults(BehaviorVersion::latest());
-        if !s.profile.is_empty() {
-            loader = loader.profile_name(&s.profile);
-        }
-        if !s.region.is_empty() {
-            loader = loader.region(Region::new(s.region.clone()));
-        }
-        let client = Client::new(&loader.load().await);
+        let client = Client::new(&aws(s).await);
         map.insert(key, client.clone());
         client
     }
+}
+
+async fn aws(s: &CloudWatchSource) -> aws_config::SdkConfig {
+    let mut loader = aws_config::defaults(BehaviorVersion::latest());
+    if !s.profile.is_empty() {
+        loader = loader.profile_name(&s.profile);
+    }
+    if !s.region.is_empty() {
+        loader = loader.region(Region::new(s.region.clone()));
+    }
+    loader.load().await
 }
 
 fn err<E: std::error::Error>(e: E) -> String {
@@ -145,6 +151,35 @@ impl LogsApi for AwsLogs {
         }
         out.truncate(limit as usize);
         Ok(out)
+    }
+
+    async fn canary_runs(
+        &self,
+        source: &CloudWatchSource,
+        name: &str,
+    ) -> Result<Vec<CanaryRun>, String> {
+        use aws_sdk_synthetics::types::CanaryRunState;
+        let client = aws_sdk_synthetics::Client::new(&aws(source).await);
+        let page = (client.get_canary_runs().name(name).max_results(20))
+            .send()
+            .await
+            .map_err(err)?;
+        let run = |r: &aws_sdk_synthetics::types::CanaryRun| {
+            let started = r.timeline()?.started()?;
+            let status = r.status()?;
+            Some(CanaryRun {
+                at: Timestamp::from_timestamp(started.secs(), 0)?,
+                passed: match status.state()? {
+                    CanaryRunState::Passed => Some(true),
+                    CanaryRunState::Failed => Some(false),
+                    _ => None,
+                },
+                reason: (status.state_reason().filter(|r| !r.is_empty())).map(str::to_owned),
+            })
+        };
+        let mut runs: Vec<_> = page.canary_runs().iter().filter_map(run).collect();
+        runs.sort_by_key(|r| std::cmp::Reverse(r.at));
+        Ok(runs)
     }
 
     async fn probe(&self, source: &CloudWatchSource) -> Result<(), String> {

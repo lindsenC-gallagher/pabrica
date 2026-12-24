@@ -704,7 +704,12 @@ fn task_overview(
         for (i, a) in t.artifacts.iter().enumerate() {
             body = body
                 .child(div().text_sm().child(words(artifact_name(a))))
-                .child(markdown(pane, format!("task-art-{i}"), &a.content_md, cx));
+                .child(markdown(
+                    pane,
+                    format!("task-art-{i}"),
+                    &pabrica_core::ghplus::readable(&a.content_md),
+                    cx,
+                ));
         }
     }
     let lines = activity_lines(
@@ -1676,7 +1681,12 @@ pub(super) fn row_body(pane: &DetailPane, cx: &mut Context<DetailPane>) -> AnyEl
                                     .child(words(name))
                             })),
                     )
-                    .child(markdown(pane, format!("row-art-{i}"), &a.content_md, cx));
+                    .child(markdown(
+                        pane,
+                        format!("row-art-{i}"),
+                        &pabrica_core::ghplus::readable(&a.content_md),
+                        cx,
+                    ));
             }
             list.into_any_element()
         }

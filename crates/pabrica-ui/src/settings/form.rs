@@ -140,7 +140,7 @@ impl Section {
             }
             Section::Pinned => "pin pinned sidebar page web favicon icon",
             Section::WebKeys => "web view keys vim vimium hints shortcut site browser",
-            Section::Keyboard => "keymap shortcut key binding",
+            Section::Keyboard => "keymap shortcut key binding vim style",
             Section::Data => "folder path cache history retention logs config file",
             Section::About => "version release build semver",
         }
@@ -752,6 +752,8 @@ pub const CONTROLLED: &[&str] = &[
     "pagerduty.user_id",
     "pagerduty.shift_lead_mins",
     "pagerduty.shift_runbook",
+    "pagerduty.open_runbook",
+    "pagerduty.canary_green_runs",
     "pagerduty.web_url",
 ];
 

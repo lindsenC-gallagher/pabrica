@@ -481,6 +481,9 @@ pub enum Command {
     /// An environment's AWS sign-in state and its log groups' last event times.
     #[serde(rename = "devops.aws")]
     DevopsAws { env: String },
+    /// The last runs of a CloudWatch Synthetics canary of an environment, newest first.
+    #[serde(rename = "devops.canary")]
+    DevopsCanary { env: String, name: String },
     /// A PromQL query against an environment's Prometheus, for a metrics dashboard panel.
     #[serde(rename = "metrics.query")]
     MetricsQuery(crate::devops::MetricsQuery),
@@ -1551,6 +1554,11 @@ impl Command {
             Access::Read,
         ),
         m(
+            "devops.canary",
+            "The last runs of a CloudWatch Synthetics canary, newest first",
+            Access::Read,
+        ),
+        m(
             "devops.log_groups",
             "An environment's CloudWatch log groups (DescribeLogGroups), starred ones first",
             Access::Read,
@@ -1887,6 +1895,7 @@ impl Command {
             DevopsLogsQuery(_) => "devops.logs",
             DevopsTrace { .. } => "devops.trace",
             DevopsAws { .. } => "devops.aws",
+            DevopsCanary { .. } => "devops.canary",
             MetricsQuery(_) => "metrics.query",
             DevopsLogGroups { .. } => "devops.log_groups",
             LogsSetView(_) => "logs.set_view",
@@ -2154,6 +2163,7 @@ pub enum Reply {
     Pod(Box<PodDetail>),
     Logs(Box<LogResult>),
     Aws(Box<AwsStatus>),
+    CanaryRuns(Vec<crate::devops::CanaryRun>),
     Metrics(Vec<crate::devops::MetricSeries>),
     Resources(Box<ResourceList>),
     PodLogs(Box<PodLogs>),

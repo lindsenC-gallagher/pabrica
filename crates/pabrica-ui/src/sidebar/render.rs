@@ -171,6 +171,10 @@ impl Render for Sidebar {
                 _ => page.label().into(),
             };
             let mut row = self.row(i, focused, icon, label, right, cx);
+            // DevOps marks the line of its view instead.
+            if page == self.page && (page != Page::Devops || collapsed) {
+                row = row.relative().child(self.page_mark(cx));
+            }
             if page == Page::Prs && !collapsed {
                 let tip = prs_tip(self.my_prs, cx);
                 row = row.tooltip(move |window, cx| {

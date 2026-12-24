@@ -253,7 +253,7 @@ pub struct RestPage {
     beside: Entity<ResizableState>,
     _save_split: Option<gpui::Task<()>>,
     /// The response had the keys when the page was last drawn.
-    in_response: bool,
+    pub(crate) in_response: bool,
     new_file: Option<(Entity<InputState>, Subscription)>,
     /// For the new file's box and a secret's.
     leave: crate::kept::Leave,
@@ -2163,7 +2163,11 @@ impl RestPage {
     }
 
     /// The environment's keystore keys: set ones muted, missing ones with a Set button.
-    fn secrets_row(&self, cx: &mut Context<Self>) -> Option<impl IntoElement + use<>> {
+    fn secrets_row(
+        &self,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> Option<impl IntoElement + use<>> {
         let open = self.secret_input.as_ref().map(|(k, _, _)| k);
         // A box I typed in shows until I close it, also when its key left the list.
         let left = open.filter(|k| !self.secrets.iter().any(|(s, _)| s == *k));
@@ -2199,7 +2203,7 @@ impl RestPage {
                     .child(
                         div()
                             .text_color(theme.muted_foreground)
-                            .child("Enter stores it, Esc cancels"),
+                            .child(self.leave.hint("Enter stores it, Esc cancels", window)),
                     );
                 continue;
             }
@@ -2326,10 +2330,10 @@ impl Render for RestPage {
                     div()
                         .text_xs()
                         .text_color(theme.muted_foreground)
-                        .child("Enter makes it, Esc cancels"),
+                        .child(self.leave.hint("Enter makes it, Esc cancels", window)),
                 )
         });
-        let secrets = self.secrets_row(cx);
+        let secrets = self.secrets_row(window, cx);
         let warnings = self.warnings_row(cx);
         // The error has no text to move in.
         if self.in_response && self.error.is_some() {
@@ -2342,7 +2346,11 @@ impl Render for RestPage {
         let response = div()
             .size_full()
             .relative()
-            .key_context(EDITOR_CONTEXT)
+            // It takes no typing, so the leader key works in it too.
+            .key_context(match self.vim.is_some() {
+                true => EDITOR_NORMAL,
+                false => EDITOR_CONTEXT,
+            })
             .debug_selector(|| "rest-response".into())
             .child(response)
             .child(crate::zoom::on_wheel())

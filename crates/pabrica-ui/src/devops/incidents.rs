@@ -81,6 +81,14 @@ impl DevopsPage {
     }
 
     /// With no incident selected, either way selects the first.
+    /// `Alt+Down` and `Alt+Up`: the incidents, or the cells of the open runbook.
+    pub(super) fn step_item(&mut self, by: isize, window: &mut Window, cx: &mut Context<Self>) {
+        match self.view == DevopsView::Pagerduty && self.books.open.is_some() {
+            true => self.step_cell(by, window, cx),
+            false => self.step_incident(by, cx),
+        }
+    }
+
     pub(super) fn step_incident(&mut self, by: isize, cx: &mut Context<Self>) {
         let list = match &self.incidents {
             Some(Ok(l)) if self.view == DevopsView::Pagerduty && self.books.open.is_none() => l,

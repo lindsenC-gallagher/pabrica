@@ -334,6 +334,7 @@ impl Core {
                     self.poll_pagerduty(now);
                 }
             }
+            Internal::Canary(w, runs) => self.state.on_canary(&w, &runs, now),
             Internal::Shifts(polled) => {
                 self.state.on_shifts(polled, now);
                 self.state

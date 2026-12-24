@@ -100,6 +100,7 @@ pub fn demo_config_patch() -> serde_json::Value {
     serde_json::json!({
         "orchestrator": { "auto_start": false },
         "agents": { "chat_model": DEMO_MODEL, "models": models },
+        "features": { "runbooks": true },
         // Answered by `Devops::demo`, never a real cluster or AWS account.
         "devops": {
             "environments": [{
@@ -234,6 +235,10 @@ fn seed_files(paths: &Paths) -> anyhow::Result<()> {
             paths.dashboards_dir().join("doors-api.yaml"),
             DASHBOARD_SAMPLE,
         ),
+        (
+            paths.config_dir.join("runbooks/alarms-worker.md"),
+            RUNBOOK_SAMPLE,
+        ),
     ];
     for (path, text) in files {
         if path.exists() {
@@ -247,6 +252,35 @@ fn seed_files(paths: &Paths) -> anyhow::Result<()> {
     }
     Ok(())
 }
+
+#[cfg(feature = "demo")]
+const RUNBOOK_SAMPLE: &str = r#"---
+title: alarms-worker keeps restarting
+match:
+  - title: alarms-worker
+environment: demo
+range: 1h
+---
+Look at the pods first. A worker that restarts every few minutes is nearly always out of memory.
+
+```pods
+namespace: demo
+```
+
+```logs
+filter: error
+```
+
+The canary signs in and raises a test alarm.
+
+```canary
+name: alarms-worker
+```
+
+```ask
+Why is the worker restarting, and what do I check next?
+```
+"#;
 
 #[cfg(feature = "demo")]
 const REST_SAMPLE: &str = r#"# Requests to the demo's own server on this PC: nothing leaves the machine.

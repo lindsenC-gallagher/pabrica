@@ -2360,10 +2360,11 @@ pub(crate) fn confirm_close_row(
         .map(|t| t.assignee_name.clone().unwrap_or_else(|| "an agent".into()))
         .collect();
     let mut description = if working.is_empty() {
-        "Its open tasks are cancelled. You can reopen it from the graveyard.".to_owned()
+        "Nothing works on its open tasks after that. You can reopen it from the graveyard."
+            .to_owned()
     } else {
         format!(
-            "This stops {} and cancels its open tasks.",
+            "This stops {}, and nothing works on its open tasks after that.",
             working.join(", ")
         )
     };

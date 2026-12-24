@@ -178,6 +178,12 @@ pub(super) fn internal_record(m: &Internal, at: Timestamp) -> Option<ActionRecor
             a.error = r.as_ref().err().cloned();
             Some(a)
         }
+        Internal::Canary(w, runs) => line(
+            Poll,
+            "devops.canary",
+            w.name.clone(),
+            json!({ "runs": runs.len() }),
+        ),
         Internal::Shifts(r) => {
             let mut a = crate::actions::system(
                 Poll,

@@ -7,7 +7,7 @@ use pabrica_core::{
 };
 
 use super::answers::{STYLES, dialog_open};
-use super::{TestEngine, Workspace, big_stack, open_with, settle, settle_question};
+use super::{TestEngine, Workspace, big_stack, open_with, settle, settle_question, settle_until};
 use crate::keymap;
 
 /// The sample with an agent at work on each task in progress.
@@ -180,13 +180,14 @@ fn a_stop_that_fails_says_so() {
             }
         });
         cx.update(|window, cx| crate::running::ask(engine, Some(row), window, cx));
-        settle(cx);
+        // The answers come through a second thread, which `settle` does not wait for.
+        settle_until(cx, dialog_open);
         settle_question(cx);
         assert!(dialog_open(cx), "{style}");
         let said = |cx: &mut VisualTestContext| cx.update(|w, cx| w.notifications(cx).len());
         let before = said(cx);
         cx.simulate_keystrokes("alt-s");
-        settle(cx);
+        settle_until(cx, |cx| said(cx) > before);
         assert!(!dialog_open(cx), "{style}");
         assert_eq!(said(cx), before + 1, "{style}: the error shows");
     });

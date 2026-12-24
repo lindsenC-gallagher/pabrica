@@ -49,6 +49,19 @@ pub enum Cell {
     Chart(MetricsPanel),
     Panel(Panel),
     Diagram(Diagram),
+    Canary(Canary),
+    /// A box to ask Claude in, with the question it starts with.
+    Ask(String),
+}
+
+/// The last runs of a CloudWatch Synthetics canary.
+#[derive(Clone, Debug, PartialEq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Canary {
+    pub name: String,
+    /// Passed runs in a row that count as recovered. Unset follows `pagerduty.canary_green_runs`.
+    #[serde(default)]
+    pub green_runs: Option<u32>,
 }
 
 /// Parts and links in Mermaid, each part coloured by the check behind it.
@@ -84,7 +97,17 @@ pub struct Runbook {
     /// Unset follows the one picked on the page.
     pub environment: Option<String>,
     pub range: String,
+    /// Its cells run when it opens. Otherwise each waits for its Run button.
+    pub run_on_open: bool,
     pub cells: Vec<Cell>,
+}
+
+#[derive(Default, PartialEq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+enum RunWhen {
+    Open,
+    #[default]
+    Click,
 }
 
 #[derive(Deserialize)]
@@ -97,6 +120,8 @@ struct Head {
     environment: Option<String>,
     #[serde(default)]
     range: Option<String>,
+    #[serde(default)]
+    run: RunWhen,
 }
 
 #[derive(Deserialize)]
@@ -145,12 +170,18 @@ pub fn parse_runbook(text: &str, file_name: &str) -> Result<Runbook, String> {
         return Err(bad(m));
     };
     let minutes = secs.div_ceil(60);
+    let mut cells = cells(body, first, minutes).map_err(bad)?;
+    // Every runbook ends with a place to ask.
+    if !cells.iter().any(|c| matches!(c, Cell::Ask(_))) {
+        cells.push(Cell::Ask(String::new()));
+    }
     Ok(Runbook {
+        run_on_open: head.run == RunWhen::Open,
         title: head.title,
         matches: head.matches,
         environment: head.environment,
         range,
-        cells: cells(body, first, minutes).map_err(bad)?,
+        cells,
     })
 }
 
@@ -180,6 +211,8 @@ fn cells(body: &str, first: usize, minutes: u64) -> Result<Vec<Cell>, String> {
         let cell = match name {
             "prometheus" => chart(&inner).map(Cell::Chart),
             "diagram" => diagram(&inner).map(Cell::Diagram),
+            "canary" => canary(&inner).map(Cell::Canary),
+            "ask" => Ok(Cell::Ask(inner.trim().to_owned())),
             "logs" | "pods" => panel(name, &inner, minutes).map(Cell::Panel),
             _ => {
                 text.push_str(&format!("{line}\n{inner}{mark}\n"));
@@ -216,6 +249,14 @@ fn chart(text: &str) -> Result<MetricsPanel, String> {
     match p.query.trim().is_empty() || !(1..=12).contains(&p.width) {
         true => Err("it needs a query, and a width of 1 to 12".into()),
         false => Ok(p),
+    }
+}
+
+fn canary(text: &str) -> Result<Canary, String> {
+    let c: Canary = yaml(text)?;
+    match c.name.trim().is_empty() || c.green_runs == Some(0) {
+        true => Err("it needs a name, and green_runs of 1 or more".into()),
+        false => Ok(c),
     }
 }
 
@@ -359,10 +400,15 @@ mod tests {
                 Cell::Text(b),
                 Cell::Panel(p),
                 Cell::Panel(l),
+                Cell::Ask(ask),
             ] = &r.cells[..]
             else {
                 panic!("{:?}", r.cells)
             };
+            assert!(
+                ask.is_empty() && !r.run_on_open,
+                "a place to ask, and nothing runs"
+            );
             assert_eq!(a, "Look at `errors` first.");
             assert_eq!((c.kind, c.width), (PanelKind::Stat, 12));
             assert_eq!(b, "```sh\nkubectl get pods\n```\nThen the pods.");
@@ -410,6 +456,23 @@ mod tests {
     }
 
     #[test]
+    fn a_canary_an_ask_cell_and_run_on_open_are_read() {
+        let text = "---\ntitle: a\nrun: open\n---\n```canary\nname: checkout\ngreen_runs: 3\n```\n```ask\nWhat changed\nin the last hour?\n```\nDone.\n";
+        let r = parse_runbook(text, "a.md").unwrap();
+        assert!(r.run_on_open);
+        let canary = Canary {
+            name: "checkout".into(),
+            green_runs: Some(3),
+        };
+        let want = [
+            Cell::Canary(canary),
+            Cell::Ask("What changed\nin the last hour?".into()),
+            Cell::Text("Done.".into()),
+        ];
+        assert_eq!(r.cells, want, "it has a place to ask, so no other is added");
+    }
+
+    #[test]
     fn a_mistake_names_the_file_and_the_line() {
         for (text, want) in [
             ("no head", "must start with a --- block"),
@@ -431,6 +494,11 @@ mod tests {
                 "---\ntitle: a\n---\n```diagram\nflow: a --> b\nchecks:\n  c: { pods: x }\n```\n",
                 "line 4, diagram: c has a check, but it is not a part of the flow",
             ),
+            (
+                "---\ntitle: a\n---\n```canary\ngreen_runs: 2\n```\n",
+                "line 4, canary",
+            ),
+            ("---\ntitle: a\nrun: soon\n---\n", "soon"),
             // With no limit it could never be red.
             (
                 "---\ntitle: a\n---\n```diagram\nflow: a --> b\nchecks:\n  a: { prometheus: up }\n```\n",

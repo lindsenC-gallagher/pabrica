@@ -159,6 +159,19 @@ pub struct LogLine {
     pub event: Option<String>,
 }
 
+/// One run of a CloudWatch Synthetics canary.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CanaryRun {
+    /// When it started.
+    pub at: Timestamp,
+    /// Unset while it runs.
+    #[serde(default)]
+    pub passed: Option<bool>,
+    /// Why it failed, in the words of AWS.
+    #[serde(default)]
+    pub reason: Option<String>,
+}
+
 /// One CloudWatch log group of an environment, from `devops.log_groups`.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct LogGroupInfo {

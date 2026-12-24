@@ -203,7 +203,13 @@ impl Render for NewTaskForm {
             .gap_3()
             .p_4()
             .w_full()
-            .child(gpui::InteractiveElement::track_focus(div(), &self.rest).text_lg().child("New task"))
+            .on_key_down(cx.listener(|this, ev: &gpui::KeyDownEvent, window, cx| {
+                if crate::kept::sends(ev, window, cx) {
+                    cx.stop_propagation();
+                    this.submit(cx);
+                }
+            }))
+            .child(crate::kept::form_title("New task", &self.rest, window, cx))
             .child(
                 div()
                     .text_sm()

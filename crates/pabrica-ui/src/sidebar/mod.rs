@@ -248,6 +248,8 @@ pub struct Sidebar {
     nav_scroll: gpui::ScrollHandle,
     /// The cursor moved, so the next draw brings its line into view.
     cursor_moved: bool,
+    /// The same for the line of another page or DevOps view.
+    page_moved: bool,
     agents_scroll: gpui::ScrollHandle,
     /// How tall Agents and the whole sidebar were drawn last.
     drawn: (gpui::Pixels, gpui::Pixels),
@@ -322,6 +324,7 @@ impl Sidebar {
             recent_scroll: gpui::ScrollHandle::new(),
             nav_scroll: gpui::ScrollHandle::new(),
             cursor_moved: false,
+            page_moved: false,
             agents_scroll: gpui::ScrollHandle::new(),
             drawn: Default::default(),
             roster: Vec::new(),
@@ -482,6 +485,7 @@ impl Sidebar {
 
     /// Marks `page` as current and moves the keyboard cursor onto it, so one row stands out.
     pub fn set_page(&mut self, page: Page, cx: &mut Context<Self>) {
+        self.page_moved |= self.page != page;
         self.page = page;
         if let Some(i) = Page::ALL.iter().position(|p| *p == page) {
             self.cursor = i;
@@ -691,6 +695,7 @@ impl Sidebar {
     pub fn set_devops_view(&mut self, view: DevopsView, cx: &mut Context<Self>) {
         if self.devops_view != view {
             self.devops_view = view;
+            self.page_moved = true;
             cx.notify();
         }
     }
@@ -710,6 +715,8 @@ impl Sidebar {
             menu = menu.child(
                 h_flex()
                     .id(("devops-view", i))
+                    .relative()
+                    .when(on, |d| d.child(self.page_mark(cx)))
                     .pl(px(32.0))
                     .pr_2()
                     .h(gpui::rems(1.5))
@@ -1034,6 +1041,17 @@ impl Sidebar {
     fn cursor_mark(&self, cx: &Context<Self>) -> impl IntoElement + use<> {
         crate::reading_cursor::mark(cx, |s: &mut Self, b| {
             if std::mem::take(&mut s.cursor_moved) {
+                crate::reading_cursor::bring_into_view(&s.nav_scroll, b);
+            }
+        })
+    }
+
+    /// In the line of the page that shows.
+    fn page_mark(&self, cx: &Context<Self>) -> impl IntoElement + use<> {
+        crate::reading_cursor::mark(cx, |s: &mut Self, b| {
+            // A submenu that just opened is not in the scroll height yet, so look again next time.
+            s.page_moved &= !crate::reading_cursor::in_view(&s.nav_scroll, b);
+            if s.page_moved {
                 crate::reading_cursor::bring_into_view(&s.nav_scroll, b);
             }
         })

@@ -19,6 +19,7 @@ pub fn handles(c: &Command) -> bool {
             | Command::DevopsLogsQuery(_)
             | Command::DevopsTrace { .. }
             | Command::DevopsAws { .. }
+            | Command::DevopsCanary { .. }
             | Command::DevopsLogGroups { .. }
             | Command::DevopsResources { .. }
             | Command::DevopsPodLogs { .. }
@@ -129,6 +130,9 @@ pub async fn run(
             .await
             .map(|r| Reply::Logs(Box::new(r))),
         Command::DevopsAws { env } => d.aws(cfg, &env).await.map(|s| Reply::Aws(Box::new(s))),
+        Command::DevopsCanary { env, name } => {
+            d.canary(cfg, &env, &name).await.map(Reply::CanaryRuns)
+        }
         Command::DevopsLogGroups { env } => d.log_groups(cfg, &env).await.map(Reply::LogGroups),
         Command::LogsS3List(q) => d
             .s3_list(cfg, &q)

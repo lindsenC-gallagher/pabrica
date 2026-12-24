@@ -1,6 +1,6 @@
 //! Forms in a low window: the buttons always show, and Tab never goes out of sight.
 
-use gpui::{Focusable as _, px, size};
+use gpui::{Focusable as _, VisualTestContext, px, size};
 
 use super::answers::STYLES;
 use super::{big_stack, open, settle};
@@ -69,6 +69,98 @@ fn a_number_typed_in_the_box_of_an_empty_chat_is_text() {
                 assert_eq!(c.typed(cx), "3 things to check", "{style:?}");
                 assert!(!c.convo.messages.is_empty(), "{style:?}");
             });
+        }
+    });
+}
+
+/// Ctrl+Enter is on the button, so it works from the other controls too.
+#[test]
+fn ctrl_enter_adds_the_row_from_a_button_of_the_form() {
+    big_stack(|| {
+        for style in STYLES {
+            let mut app = gpui::TestAppContext::single();
+            let (ws, cx) = open(&mut app);
+            cx.update(|_, cx| keymap::apply(&Default::default(), style, cx));
+            let board = ws.read_with(cx, |w, _| w.board.clone());
+            cx.update(|window, cx| window.focus(&board.focus_handle(cx), cx));
+            cx.simulate_keystrokes("n");
+            settle(cx);
+            cx.simulate_input("Fix the door");
+            cx.simulate_keystrokes("ctrl-enter");
+            settle(cx);
+            assert!(!super::answers::dialog_open(cx), "{style:?}: from the box");
+            cx.simulate_keystrokes("n");
+            settle(cx);
+            cx.simulate_keystrokes("tab");
+            cx.simulate_input("Paint the door");
+            cx.simulate_keystrokes("tab tab ctrl-enter");
+            settle(cx);
+            assert!(!super::answers::dialog_open(cx), "{style:?}: from a button");
+            let filter = Default::default();
+            let engine = cx.read_global(|e: &super::TestEngine, _| e.0.clone());
+            let got = engine.call_blocking(pabrica_core::Command::BoardGet { filter });
+            let Ok(pabrica_core::Reply::Board(b)) = got else {
+                panic!("{got:?}")
+            };
+            let rows = format!("{b:?}");
+            for title in ["Fix the door", "Paint the door"] {
+                assert!(rows.contains(title), "{style:?}: {title}");
+            }
+        }
+    });
+}
+
+#[test]
+fn a_todo_i_marked_done_comes_back_and_esc_in_its_box_shows_the_keys() {
+    big_stack(|| {
+        for style in STYLES {
+            let mut app = gpui::TestAppContext::single();
+            let (ws, cx) = open(&mut app);
+            cx.update(|_, cx| keymap::apply(&Default::default(), style, cx));
+            ws.update_in(cx, |w, window, cx| {
+                w.go(pabrica_core::Route::Todo, window, cx)
+            });
+            let todo = ws.read_with(cx, |w, _| w.todo.clone());
+            cx.update(|window, cx| window.focus(&todo.focus_handle(cx), cx));
+            settle(cx);
+            let done = |cx: &mut VisualTestContext| {
+                settle(cx);
+                let engine = cx.read_global(|e: &super::TestEngine, _| e.0.clone());
+                let got = engine.call_blocking(pabrica_core::Command::TodoList {
+                    filter: pabrica_core::TodoFilter {
+                        include_done: true,
+                        ..Default::default()
+                    },
+                });
+                let Ok(pabrica_core::Reply::Todos(all)) = got else {
+                    panic!("{got:?}")
+                };
+                all.iter().filter(|t| t.todo.is_done()).count()
+            };
+            let before = done(cx);
+            cx.simulate_keystrokes("j x");
+            assert_eq!(done(cx), before + 1, "{style:?}");
+            let undo = match style {
+                KeymapStyle::Vim => "u",
+                KeymapStyle::Default => "ctrl-z",
+            };
+            cx.simulate_keystrokes(undo);
+            assert_eq!(done(cx), before, "{style:?}");
+
+            cx.simulate_keystrokes("n escape i");
+            cx.simulate_input("Buy milk");
+            let text = todo.read_with(cx, |t, cx| t.prompt_text(cx));
+            assert_eq!(
+                text.as_deref(),
+                Some("Buy milk"),
+                "{style:?}: i types again"
+            );
+            cx.simulate_keystrokes("escape escape");
+            assert_eq!(
+                todo.read_with(cx, |t, cx| t.prompt_text(cx)),
+                None,
+                "{style:?}"
+            );
         }
     });
 }

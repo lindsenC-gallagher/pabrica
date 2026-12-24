@@ -128,6 +128,14 @@ pub trait LogsApi: Send + Sync {
         source: &CloudWatchSource,
         group: &str,
     ) -> Result<Option<i64>, String>;
+    /// The last runs of a Synthetics canary, newest first.
+    async fn canary_runs(
+        &self,
+        _: &CloudWatchSource,
+        _: &str,
+    ) -> Result<Vec<pabrica_core::devops::CanaryRun>, String> {
+        Err("canaries cannot be read here".into())
+    }
     /// Every log group the source's profile can see (`DescribeLogGroups`, all pages up to a cap).
     async fn groups(&self, source: &CloudWatchSource) -> Result<Vec<LogGroupInfo>, String>;
 }
@@ -617,6 +625,28 @@ impl Devops {
         }
         groups.sort_by(|a, b| b.starred.cmp(&a.starred).then_with(|| a.name.cmp(&b.name)));
         Ok(groups)
+    }
+
+    /// The last runs of canary `name` in environment `env`, newest first.
+    pub async fn canary(
+        &self,
+        cfg: &DevopsConfig,
+        env: &str,
+        name: &str,
+    ) -> Result<Vec<pabrica_core::devops::CanaryRun>, EngineError> {
+        let e = cfg.env(env).ok_or_else(|| {
+            EngineError::new(ErrorCode::NotFound, format!("No environment named {env}"))
+        })?;
+        // Never the default AWS sign-in, as with every other read.
+        if e.aws.profile.is_empty() {
+            let m = format!(
+                "{} has no AWS profile, so its canaries cannot be read.",
+                e.name
+            );
+            return Err(EngineError::new(ErrorCode::NotFound, m));
+        }
+        let got = self.logs.canary_runs(&e.source(), name).await;
+        got.map_err(|x| EngineError::new(ErrorCode::Remote, aws_error(&e.name, &e.aws.profile, &x)))
     }
 
     pub async fn aws(&self, cfg: &DevopsConfig, env: &str) -> Result<AwsStatus, EngineError> {

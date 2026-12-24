@@ -7,12 +7,13 @@ use pabrica_core::devops::PodList;
 use pabrica_core::{Command, EngineError, EngineHandle, ErrorCode, Reply};
 
 use super::*;
+use crate::devops::DevopsEvent;
 use crate::keymap::KeymapStyle;
 
 type Seen = Arc<Mutex<Vec<Command>>>;
 
-const BOOK_MD: &str = "---\ntitle: Queue is stuck\nmatch:\n  - service: alarms\n    title: queue\nenvironment: dev\nrange: 6h\n---\nRestart **nothing** yet.\n\n```prometheus\ntitle: Depth\nquery: up\n```\n\n```logs\nfilter: timeout\n```\n\n```pods\nnamespace: doors\n```\n";
-const PARTS: &str = "---\ntitle: Parts\nmatch: [{ service: alarms }]\nenvironment: dev\nrange: 6h\n---\nSee [the wiki](https://example.com/wiki).\n\n```diagram\nflow: |\n  api[Doors API] --> worker\n  worker --> db[(Database)]\n  api --> mq\n  mq --> other\nchecks:\n  api: { pods: doors-api, namespace: doors }\n  worker: { pods: worker, namespace: doors }\n  db: { prometheus: up, red_below: 1 }\n  mq: { alarm: Alarms }\n```\n";
+const BOOK_MD: &str = "---\ntitle: Queue is stuck\nmatch:\n  - service: alarms\n    title: queue\nenvironment: dev\nrange: 6h\nrun: open\n---\nRestart **nothing** yet.\n\n```prometheus\ntitle: Depth\nquery: up\n```\n\n```logs\nfilter: timeout\n```\n\n```pods\nnamespace: doors\n```\n";
+const PARTS: &str = "---\ntitle: Parts\nmatch: [{ service: alarms }]\nenvironment: dev\nrange: 6h\nrun: open\n---\nSee [the wiki](https://example.com/wiki).\n\n```diagram\nflow: |\n  api[Doors API] --> worker\n  worker --> db[(Database)]\n  api --> mq\n  mq --> other\nchecks:\n  api: { pods: doors-api, namespace: doors }\n  worker: { pods: worker, namespace: doors }\n  db: { prometheus: up, red_below: 1 }\n  mq: { alarm: Alarms }\n```\n";
 const OTHER: &str =
     "---\ntitle: Any alarm\nmatch: [{ service: alarms }]\nenvironment: dev\n---\nCall someone.\n";
 
@@ -51,6 +52,24 @@ fn engine(seen: Seen) -> EngineHandle {
                     errors: Vec::new(),
                 }))),
                 Command::DevopsLogsQuery(_) => Ok(Reply::Logs(Box::default())),
+                Command::DevopsCanary { .. } => Ok(Reply::CanaryRuns(Vec::new())),
+                Command::ChatCreate => Ok(Reply::Created { id: "c1".into() }),
+                Command::ChatSend { chat, .. } => {
+                    let message = pabrica_core::MessageId::from("m1");
+                    for delta in [
+                        pabrica_core::ChatDeltaKind::Text {
+                            message: message.clone(),
+                            text: "The queue is full.".into(),
+                        },
+                        pabrica_core::ChatDeltaKind::Done { message },
+                    ] {
+                        inbox.bus.publish(pabrica_core::Event::ChatDelta {
+                            chat: chat.clone(),
+                            delta,
+                        });
+                    }
+                    Ok(Reply::Ok)
+                }
                 _ => Err(EngineError::new(ErrorCode::NotFound, "not in this test")),
             });
         }
@@ -99,7 +118,7 @@ fn on_books(
             cx.simulate_resize(size(px(w), px(600.)));
             page.update_in(cx, |p, window, cx| {
                 p.books.dir = dir.path().to_owned();
-                p.set_runbooks(true, cx);
+                p.set_runbooks(true, false, cx);
                 p.loaded = true;
                 p.set_view(Some(DevopsView::Pagerduty), cx);
                 p.load_incidents(cx);
@@ -316,7 +335,7 @@ fn with_the_switch_off_nothing_shows() {
         &[("b.md", BOOK_MD), ("x.md", "no head")],
         |page, seen, cx| {
             press("alt-down alt-v", cx);
-            page.update(cx, |p, cx| p.set_runbooks(false, cx));
+            page.update(cx, |p, cx| p.set_runbooks(false, false, cx));
             settle(cx);
             assert_eq!(shown(page, cx), None, "an open one closes");
             assert!(cx.debug_bounds("pd-runbook").is_none());
@@ -329,9 +348,9 @@ fn with_the_switch_off_nothing_shows() {
     );
 }
 
-/// Its header, and the reason the key gave.
-fn said(page: &Entity<DevopsPage>, cx: &mut VisualTestContext) -> (String, Option<String>) {
-    page.read_with(cx, |p, _| (p.read_at(), p.error.clone()))
+/// When its first cell was read, and the reason the key gave.
+fn said(page: &Entity<DevopsPage>, cx: &mut VisualTestContext) -> (Option<String>, Option<String>) {
+    page.read_with(cx, |p, _| (p.read_at(1), p.error.clone()))
 }
 
 #[test]
@@ -339,10 +358,10 @@ fn a_runbook_says_when_its_checks_were_read() {
     on_books(&[("p.md", PARTS)], |page, _, cx| {
         press("alt-down alt-v", cx);
         let old = chrono::Utc::now() - chrono::Duration::hours(3);
-        page.update(cx, |p, _| p.books.read_at = Some(old));
+        page.update(cx, |p, _| p.books.ran.get_mut(&1).unwrap().1 = old);
         let was = said(page, cx).0;
         let clock = old.with_timezone(&chrono::Local).format("%H:%M");
-        assert_eq!(was, format!(" Read at {clock}."));
+        assert_eq!(was, Some(format!("Read at {clock}")));
         press("f5", cx);
         assert_ne!(said(page, cx).0, was, "F5 reads them again");
     });
@@ -392,5 +411,103 @@ fn a_runbook_is_read_with_the_character_cursor_in_vim_style() {
         assert_eq!(letter(cx).as_deref(), Some("R"), "Restart nothing yet.");
         press("g g", cx);
         assert_eq!(letter(cx).as_deref(), Some("Q"));
+    });
+}
+
+const CLICK: &str = "---\ntitle: By hand\nmatch: [{ service: alarms }]\nenvironment: dev\nrange: 6h\n---\nRead this first.\n\n```logs\nfilter: timeout\n```\n\n```pods\nnamespace: doors\n```\n\n```canary\nname: queue\n```\n\n```ask\nWhy is it stuck?\n```\n";
+
+#[test]
+fn a_cell_waits_for_its_key_and_claude_gets_what_was_read() {
+    on_books(&[("c.md", CLICK)], |page, seen, cx| {
+        press("alt-down alt-v", cx);
+        assert_eq!(shown(page, cx).as_deref(), Some("By hand"));
+        assert!(cells(seen).is_empty(), "opening it reads nothing");
+        let at = |cx: &mut VisualTestContext| {
+            page.read_with(cx, |p, _| p.books.open.as_ref().unwrap().at)
+        };
+        press("ctrl-enter", cx);
+        assert_eq!(cells(seen), ["logs"], "only the first cell");
+        press("shift-enter", cx);
+        assert_eq!(
+            (cells(seen), at(cx)),
+            (vec!["logs"], 2),
+            "and on to the next"
+        );
+        press("enter", cx);
+        assert_eq!(cells(seen), ["pods"]);
+        press("alt-down enter", cx);
+        assert!(matches!(
+            &seen.lock().unwrap()[..],
+            [Command::DevopsCanary { env, name }] if env == "dev" && name == "queue"
+        ));
+        seen.lock().unwrap().clear();
+
+        // Enter goes into the box. Esc leaves it, and the runbook is still there.
+        let typing =
+            |cx: &mut VisualTestContext| page.update_in(cx, |p, window, cx| p.asking(window, cx));
+        press("alt-down enter", cx);
+        assert!(typing(cx));
+        press("escape", cx);
+        assert!(!typing(cx) && shown(page, cx).is_some());
+        press("enter ctrl-enter", cx);
+        settle(cx);
+        let sent = seen.lock().unwrap().clone();
+        let [
+            Command::ChatCreate,
+            Command::ChatSend {
+                text,
+                context: Some(c),
+                ..
+            },
+        ] = &sent[..]
+        else {
+            panic!("{sent:?}")
+        };
+        assert_eq!(text, "Why is it stuck?");
+        assert!(c.summary.contains("By hand") && c.summary.contains("queue 1 is stuck"));
+        let detail = c.detail.as_ref().unwrap().to_string();
+        assert!(
+            detail.contains("doors/worker-1 CrashLoopBackOff"),
+            "{detail}"
+        );
+        page.read_with(cx, |p, _| {
+            let ask = &p.books.asks[&4];
+            let last = ask.convo.messages.last().unwrap();
+            assert_eq!(
+                (last.text_md.as_str(), ask.convo.busy),
+                ("The queue is full.", false)
+            );
+        });
+        seen.lock().unwrap().clear();
+        press("escape f5", cx);
+        let again = seen.lock().unwrap().clone();
+        assert!(
+            !again.iter().any(|c| matches!(c, Command::ChatSend { .. })),
+            "F5 asks nothing"
+        );
+    });
+}
+
+#[test]
+fn a_new_incident_offers_its_runbook_only_when_i_want_that() {
+    on_books(&[("b.md", BOOK_MD)], |page, _, cx| {
+        let heard: Arc<Mutex<Vec<String>>> = Arc::default();
+        let log = heard.clone();
+        let sub = cx.update(|_, cx| {
+            cx.subscribe(page, move |_, ev: &DevopsEvent, _| {
+                if let DevopsEvent::Runbook(id) = ev {
+                    log.lock().unwrap().push(id.clone());
+                }
+            })
+        });
+        for (auto, id, want) in [(false, "Q1", 0), (true, "Q2", 0), (true, "Q1", 1)] {
+            page.update(cx, |p, cx| {
+                p.set_runbooks(true, auto, cx);
+                p.offer_runbook(id.into(), cx);
+            });
+            settle(cx);
+            assert_eq!(heard.lock().unwrap().len(), want, "{auto} {id}");
+        }
+        drop(sub);
     });
 }

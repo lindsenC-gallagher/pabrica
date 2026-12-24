@@ -413,6 +413,12 @@ impl Workspace {
                         this.open_sign_in(profile, dir.clone(), window, cx)
                     }
                     crate::devops::DevopsEvent::PodTab => this.open_pod_tab(cx),
+                    crate::devops::DevopsEvent::Chat(id) => {
+                        this.open_chat(window, cx);
+                        let id = id.clone();
+                        this.chat_panel.update(cx, |c, cx| c.open_chat(id, cx));
+                    }
+                    crate::devops::DevopsEvent::Runbook(id) => this.show_runbook(id, window, cx),
                 },
             ),
             cx.subscribe_in(

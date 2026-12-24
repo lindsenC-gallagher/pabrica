@@ -15,6 +15,7 @@ mod live;
 mod manage;
 mod metrics;
 mod model;
+mod notebook;
 mod pd_web;
 mod pod_log;
 #[cfg(test)]
@@ -108,6 +109,10 @@ gpui::actions!(
         PodDetails,
         OpenPagerduty,
         OpenRunbook,
+        /// Runs the selected cell of the open runbook, and selects the next.
+        RunNext,
+        /// The chat of the selected question, in Ask Claude.
+        OpenAsk,
         /// The links and diagrams of the open runbook, to pick by key.
         PickLink,
         /// The trace of the line with the cursor, on Logs.
@@ -226,6 +231,8 @@ fn bind(cx: &mut App) {
         K::new(INFO_KEYS, PodDetails, c),
         K::new("ctrl-o", OpenPagerduty, c),
         K::new(runbooks::OPEN_KEYS, OpenRunbook, c),
+        K::new("shift-enter", RunNext, Some("DevopsPage && !Input")),
+        K::new(notebook::OPEN_CHAT_KEYS, OpenAsk, c),
         K::new(runbooks::LINK_KEYS, PickLink, Some("DevopsPage && !Input")),
         K::new(
             "enter",
@@ -325,6 +332,10 @@ pub enum DevopsEvent {
     },
     /// Show the pod pane in an app tab.
     PodTab,
+    /// Show this chat in Ask Claude.
+    Chat(pabrica_core::ChatId),
+    /// A runbook is for this new incident, and I want it to open by itself.
+    Runbook(String),
 }
 
 impl EventEmitter<DevopsEvent> for DevopsPage {}
@@ -1388,8 +1399,9 @@ impl DevopsPage {
             }
         );
         let opened = input.clone();
-        window.open_dialog(cx, move |d, _, _| {
+        window.open_dialog(cx, move |d, window, _| {
             let enter = leave.clone();
+            let help = leave.hint(&help, window);
             let d = d.on_ok(move |_, window, cx| enter.enter(window, cx));
             d.w(px(480.0)).title("Star pattern").child(
                 leave
@@ -1397,7 +1409,7 @@ impl DevopsPage {
                     .track_focus(leave.form())
                     .gap_2()
                     .child(Input::new(&input))
-                    .child(div().text_xs().child(help.clone())),
+                    .child(div().text_xs().child(help)),
             )
         });
         // The dialog takes the keys as it opens.
@@ -1597,6 +1609,7 @@ impl DevopsPage {
         ]
         .iter()
         .any(|i| i.read(cx).focus_handle(cx).is_focused(window))
+            || self.asking(window, cx)
     }
 
     fn focus_filter(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -1617,7 +1630,7 @@ impl DevopsPage {
             DevopsView::Aws => self.load_aws(cx),
             DevopsView::Pagerduty => {
                 self.load_incidents(cx);
-                self.load_runbooks(cx);
+                self.run_all(cx);
             }
             DevopsView::Dashboards => {
                 if let Some(ix) = self.last_dashboard {
@@ -3871,7 +3884,10 @@ impl Render for DevopsPage {
             DevopsView::Logs => self.render_logs(cx),
             DevopsView::Aws => self.render_aws(cx),
             DevopsView::Kubernetes => self.render_pods(window, cx),
-            DevopsView::Pagerduty => self.render_pagerduty(self.focus.is_focused(window), cx),
+            DevopsView::Pagerduty => {
+                self.make_asks(window, cx);
+                self.render_pagerduty(self.focus.is_focused(window), cx)
+            }
         };
         let footer = self.error.clone().map(|e| {
             div()
@@ -3955,9 +3971,9 @@ impl Render for DevopsPage {
             .on_action(cx.listener(|this, _: &PrevRegion, _, cx| this.cycle_region(false, cx)))
             .on_action(cx.listener(|this, _: &FocusFilter, w, cx| this.focus_filter(w, cx)))
             .on_action(cx.listener(|this, _: &Refresh, _, cx| this.refresh(cx)))
-            .on_action(cx.listener(|this, _: &IncidentDown, _, cx| this.step_incident(1, cx)))
+            .on_action(cx.listener(|this, _: &IncidentDown, w, cx| this.step_item(1, w, cx)))
             .on_action(cx.listener(|this, _: &TogglePodDock, _, cx| this.toggle_pod_dock(cx)))
-            .on_action(cx.listener(|this, _: &IncidentUp, _, cx| this.step_incident(-1, cx)))
+            .on_action(cx.listener(|this, _: &IncidentUp, w, cx| this.step_item(-1, w, cx)))
             .on_action(cx.listener(|this, _: &AckIncident, w, cx| {
                 this.key_incident(IncidentStatus::Acknowledged, w, cx)
             }))
@@ -4020,7 +4036,14 @@ impl Render for DevopsPage {
             }))
             .on_action(cx.listener(|this, _: &OpenRunbook, _, cx| this.key_runbook(cx)))
             .on_action(cx.listener(|this, _: &PickLink, w, cx| this.pick_book_link(w, cx)))
-            .on_action(cx.listener(|this, _: &OpenTrace, w, cx| this.open_cursor_trace(w, cx)))
+            .on_action(cx.listener(|this, _: &OpenTrace, w, cx| {
+                match this.books.open.is_some() && this.focus.is_focused(w) {
+                    true if this.view == DevopsView::Pagerduty => this.enter_cell(w, cx),
+                    _ => this.open_cursor_trace(w, cx),
+                }
+            }))
+            .on_action(cx.listener(|this, _: &RunNext, w, cx| this.run_and_next(w, cx)))
+            .on_action(cx.listener(|this, _: &OpenAsk, _, cx| this.open_ask_chat(cx)))
             .on_action(cx.listener(|this, _: &PickTrace, w, cx| this.pick_trace(w, cx)))
             .on_action(cx.listener(|this, _: &CopyLink, w, cx| this.copy_line_link(w, cx)))
             .on_action(cx.listener(|this, _: &SortBy, w, cx| this.pick_sort(w, cx)))
@@ -4052,9 +4075,11 @@ impl Render for DevopsPage {
                     cx.notify();
                 }
             }))
-            .on_action(cx.listener(|this, _: &Search, _, cx| {
+            .on_action(cx.listener(|this, _: &Search, w, cx| {
                 if this.view == DevopsView::Logs {
                     this.run_logs(cx);
+                } else if this.view == DevopsView::Pagerduty {
+                    this.run_selected(w, cx);
                 }
             }))
             .on_action(cx.listener(|this, _: &SaveToDashboard, window, cx| {

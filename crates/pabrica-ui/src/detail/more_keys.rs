@@ -65,11 +65,12 @@ pub(super) fn bind(pane: Stateful<Div>, cx: &mut Context<DetailPane>) -> Statefu
             cx.notify();
         }))
         .on_action(cx.listener(|p, _: &k::DraftComment, w, cx| p.draft_comment(w, cx)))
-        .on_action(cx.listener(|p, _: &k::PickFinding, _, cx| {
-            if let Some(i) = p.finding_at_cursor() {
-                p.tick_finding(i, cx)
-            }
-        }))
+        .on_action(
+            cx.listener(|p, _: &k::PickFinding, _, cx| match p.finding_at_cursor() {
+                Some(i) => p.tick_finding(i, cx),
+                None => p.say_no_findings(cx),
+            }),
+        )
         .on_action(cx.listener(|p, _: &k::DraftReply, w, cx| p.draft_reply(w, cx)))
         .on_action(cx.listener(|p, _: &k::ToggleYolo, _, cx| {
             // Only where its chip shows.
@@ -282,6 +283,13 @@ impl DetailPane {
         }
     }
 
+    fn say_no_findings(&mut self, cx: &mut Context<Self>) {
+        if self.pr_snap.is_some() {
+            self.error = Some("This PR has no review findings. A Claude review finds them.".into());
+            cx.notify();
+        }
+    }
+
     /// The last finding that starts above the cursor, or else the first one.
     fn finding_at_cursor(&self) -> Option<usize> {
         let count = self.ghplus.findings.as_ref()?.items.len();
@@ -342,7 +350,7 @@ impl DetailPane {
         });
         let items: Vec<Item> = items.collect();
         match items.as_slice() {
-            [] => {}
+            [] => self.say_no_findings(cx),
             [one] => (one.does.clone())(window, cx),
             _ => {
                 let title =

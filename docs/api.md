@@ -1071,6 +1071,14 @@ An environment's AWS sign-in and when each log group last got an event. Read-onl
 pabrica api devops.aws '{"env":"staging"}'
 ```
 
+#### `devops.canary`
+
+The last runs of a CloudWatch Synthetics canary, newest first. Read-only.
+
+```sh
+pabrica api devops.canary '{"env":"staging","name":"checkout"}'
+```
+
 #### `devops.log_groups`
 
 An environment's CloudWatch log groups (DescribeLogGroups), starred ones first. Read-only.

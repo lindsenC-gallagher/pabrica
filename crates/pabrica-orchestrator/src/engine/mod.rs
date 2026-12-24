@@ -259,6 +259,8 @@ enum Internal {
     Incidents(crate::pagerduty::Polled),
     /// A PagerDuty on-call shift read finished.
     Shifts(crate::pagerduty::ShiftsPolled),
+    /// The runs of one canary of an open incident.
+    Canary(crate::canary::Watched, Vec<pabrica_core::devops::CanaryRun>),
     /// An acknowledge or resolve went through, or may have.
     PagerDutyAfter(crate::pagerduty::After),
     /// A `devops.*` call reached these clusters and sources (status bar lights).
@@ -363,6 +365,8 @@ struct Core {
     /// When old data was last pruned; the tick prunes once a day by the engine clock.
     last_prune: Option<Timestamp>,
     pagerduty: crate::pagerduty::Poller,
+    /// When the canaries of open incidents are read next.
+    next_canaries: Option<Timestamp>,
     /// The action log writer; nothing here waits on it.
     log: crate::action_sink::ActionSink,
     /// What each saved thing looked like last, so the log can say what changed.
@@ -574,6 +578,7 @@ async fn run(
         failed_details: Default::default(),
         last_prune: None,
         pagerduty: Default::default(),
+        next_canaries: None,
         log: log.clone(),
         seen: Default::default(),
         last_skips: HashMap::new(),

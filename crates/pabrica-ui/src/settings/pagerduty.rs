@@ -79,6 +79,12 @@ impl SettingsPage {
                 FieldKind::Optional,
             ),
             (
+                "pagerduty.canary_green_runs",
+                "Passed runs of a canary that mean recovered",
+                "While an incident is open, pabrica reads the canary of its runbook every minute. It tells you after this many passed runs in a row, and when it fails again. A canary cell can have its own green_runs.",
+                FieldKind::Count { min: 1 },
+            ),
+            (
                 "pagerduty.web_url",
                 "PagerDuty web page",
                 "Such as https://acme.pagerduty.com/incidents. DevOps → PagerDuty opens it in a web tab.",
@@ -94,6 +100,12 @@ impl SettingsPage {
             col = col.child(self.row(path, title, help, input, cx));
         }
         col.child(self.pd_switch(
+            "pagerduty.open_runbook",
+            "Open the runbook of a new incident",
+            "Off: the incident has an Open runbook button. On: its runbook opens by itself, unless you are typing, a question is open or another runbook is. Needs Runbooks on, in General.",
+            cx,
+        ))
+        .child(self.pd_switch(
             "pagerduty.assigned_to_me",
             "Only incidents assigned to me",
             "Needs a user token.",

@@ -89,6 +89,31 @@ pub fn sent(id: &str, cx: &mut App) {
     kept.texts.remove(id);
 }
 
+/// The keys of a form whose box I left with Esc.
+pub const REST_HINT: &str = "Enter saves · i types · Esc closes";
+
+/// `Ctrl+Enter` anywhere in a form but its text boxes, which send it themselves.
+pub fn sends(ev: &gpui::KeyDownEvent, window: &Window, cx: &App) -> bool {
+    let typing = window.context_stack().iter().any(|c| c.contains("Input"));
+    !typing && ev.keystroke.key == "enter" && ev.keystroke.modifiers.secondary(cx)
+}
+
+/// The title of a form, with its keys while no box has them.
+pub fn form_title(title: &str, rest: &FocusHandle, window: &Window, cx: &App) -> gpui::Div {
+    use gpui::{ParentElement as _, Styled as _, div};
+    use gpui_component::ActiveTheme as _;
+    let hint = rest.is_focused(window).then_some(REST_HINT);
+    gpui_component::h_flex()
+        .gap_3()
+        .child(div().track_focus(rest).text_lg().child(title.to_owned()))
+        .children(hint.map(|h| {
+            div()
+                .text_xs()
+                .text_color(cx.theme().muted_foreground)
+                .child(h)
+        }))
+}
+
 type Send = Rc<dyn Fn(&mut Window, &mut App)>;
 
 /// Esc in a box of a form gives the keys to the form, so vim's Esc loses nothing. Then Esc closes
@@ -136,6 +161,14 @@ impl Leave {
             }
             cx.stop_propagation();
         })
+    }
+
+    /// What the keys do now: `typing` in the box, else those of the form.
+    pub fn hint(&self, typing: &str, window: &Window) -> String {
+        match self.form.is_focused(window) {
+            true => REST_HINT.to_owned(),
+            false => typing.to_owned(),
+        }
     }
 
     /// For a dialog's `on_ok`, which takes Enter before the form hears it.

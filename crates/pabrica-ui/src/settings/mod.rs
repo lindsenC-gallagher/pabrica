@@ -228,6 +228,10 @@ impl SettingsPage {
             }
             None => Section::General,
         };
+        let shown = Section::matching(&self.filter.read(cx).value());
+        if let Some(at) = shown.iter().position(|s| *s == self.section) {
+            self.sections.scroll_to_item(at);
+        }
         cx.notify();
     }
 

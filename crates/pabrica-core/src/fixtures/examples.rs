@@ -421,6 +421,10 @@ pub fn examples() -> Vec<Command> {
         DevopsAws {
             env: "staging".into(),
         },
+        DevopsCanary {
+            env: "staging".into(),
+            name: "checkout".into(),
+        },
         DevopsLogGroups {
             env: "integration".into(),
         },

@@ -41,7 +41,7 @@ fn with_config(patch: Value) -> (EngineHandle, Arc<Mutex<Vec<String>>>) {
 }
 
 /// Reads that cost a call outside, so only the page that shows them may ask.
-const FETCHES: [&str; 11] = [
+const FETCHES: [&str; 12] = [
     "devops.pods",
     "devops.resources",
     "devops.pod_logs",
@@ -50,6 +50,7 @@ const FETCHES: [&str; 11] = [
     "devops.log_groups",
     "devops.trace",
     "devops.aws",
+    "devops.canary",
     "metrics.query",
     "logs.s3_list",
     "logs.s3_read",

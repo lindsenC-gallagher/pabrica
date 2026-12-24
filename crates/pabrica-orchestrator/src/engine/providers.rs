@@ -25,6 +25,30 @@ impl Core {
         }
         self.poll_pagerduty(now);
         self.on_shift_tick(now);
+        self.read_canaries(now);
+    }
+
+    /// Reads the canaries of open incidents that are due. One that cannot be read says so in its
+    /// runbook, so here it is only logged.
+    fn read_canaries(&mut self, now: Timestamp) {
+        if self.next_canaries.is_some_and(|t| now < t) {
+            return;
+        }
+        self.next_canaries = now.checked_add_signed(crate::canary::EVERY);
+        let cfg = self.deps.config.current();
+        let dir = self.deps.options.config_dir.join("runbooks");
+        for w in crate::canary::watched(&self.state.incidents, &cfg, &dir) {
+            let (devops, cfg, tx) = (self.deps.devops.clone(), cfg.clone(), self.tx.clone());
+            tokio::spawn(async move {
+                let envs = cfg.devops.by_region();
+                match devops.canary(&envs, &w.env, &w.name).await {
+                    Ok(runs) => {
+                        let _ = tx.send(Internal::Canary(w, runs));
+                    }
+                    Err(e) => tracing::warn!("canary {}: {}", w.name, e.message),
+                }
+            });
+        }
     }
 
     /// Raises due on-call shift alerts, and reads shifts again when due. PagerDuty off (or the

@@ -63,6 +63,30 @@ pub fn parse_findings(md: &str) -> Option<Vec<Finding>> {
     Some(items)
 }
 
+/// A report with each findings block as a list to read, worst first.
+pub fn readable(md: &str) -> std::borrow::Cow<'_, str> {
+    if parse_findings(md).is_none() {
+        return md.into();
+    }
+    let mut parts = md.split("```json");
+    let mut out = parts.next().unwrap_or_default().to_owned();
+    for part in parts {
+        let block = format!("```json{part}");
+        let list = parse_findings(&block);
+        match (list, part.split_once("```")) {
+            (Some(items), Some((_, rest))) => {
+                match items.is_empty() {
+                    true => out.push_str("No findings.\n"),
+                    false => items.iter().for_each(|f| out.push_str(&f.line())),
+                }
+                out.push_str(rest);
+            }
+            _ => out.push_str(&block),
+        }
+    }
+    out.into()
+}
+
 /// What to ask Claude so it drafts a comment for each finding I picked.
 pub fn comments_prompt(picked: &[&Finding]) -> String {
     let list: Vec<String> = picked.iter().map(|f| f.text()).collect();
@@ -75,6 +99,20 @@ pub fn comments_prompt(picked: &[&Finding]) -> String {
 }
 
 impl Finding {
+    /// One list item in Markdown.
+    fn line(&self) -> String {
+        let mut line = format!("- **{}:** {}", self.severity, self.title);
+        if !self.location.is_empty() {
+            line.push_str(&format!(" (`{}`)", self.location));
+        }
+        for more in [&self.problem, &self.recommendation] {
+            if !more.is_empty() {
+                line.push_str(&format!("\n  - {}", more.replace('\n', " ")));
+            }
+        }
+        line + "\n"
+    }
+
     /// [`comments_prompt`] for this finding alone.
     pub fn comment_prompt(&self) -> String {
         comments_prompt(&[self])
@@ -119,5 +157,18 @@ mod tests {
         let two = comments_prompt(&[&f[0], &f[2]]);
         assert!(two.contains("(a.rs:3)") && two.contains("Hmm"), "{two}");
         assert!(!two.contains("Typo"), "only what I picked");
+    }
+
+    #[test]
+    fn a_report_shows_its_findings_as_a_list() {
+        let md = "Two things.\n\n```json\n{\"findings\":[{\"severity\":\"low\",\"title\":\"B\"},{\"severity\":\"high\",\"title\":\"A\",\"location\":\"a.rs:3\",\"problem\":\"Leaks\"}]}\n```\nEnd";
+        assert_eq!(
+            readable(md),
+            "Two things.\n\n- **High:** A (`a.rs:3`)\n  - Leaks\n- **Low:** B\n\nEnd"
+        );
+        assert_eq!(readable("```json\n[]\n```"), "No findings.\n");
+        for same in ["plain", "```json\n{\"a\":1}\n```"] {
+            assert_eq!(readable(same), same);
+        }
     }
 }

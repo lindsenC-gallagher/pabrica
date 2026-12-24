@@ -7,6 +7,7 @@ mod actions;
 mod app;
 mod autostart;
 pub mod backup;
+mod canary;
 mod chat;
 mod clock;
 mod clones;

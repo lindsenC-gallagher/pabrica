@@ -265,6 +265,8 @@ fn every_action_is_marked_for_the_api_or_the_window() {
         "devops::PodDetails",
         "devops::PickTrace",
         "devops::CopyLink",
+        "devops::RunNext",
+        "devops::OpenAsk",
         "devops::SortBy",
         "devops::StarRow",
         "devops::PickChartLine",

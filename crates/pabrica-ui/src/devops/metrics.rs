@@ -146,6 +146,26 @@ pub fn with_environment(query: &str, env: &str) -> String {
     query.replace("$environment", env)
 }
 
+/// Each line's name with its latest, lowest and highest value, for a question to Claude.
+pub(super) fn text(series: &[MetricSeries], panel: &MetricsPanel) -> String {
+    let unit = panel.unit.as_deref().unwrap_or_default();
+    let line = |s: &MetricSeries| {
+        let values = || s.points.iter().map(|p| p.1);
+        let now = with_unit(latest(s)?, unit);
+        let low = with_unit(values().fold(f64::INFINITY, f64::min), unit);
+        let high = with_unit(values().fold(f64::NEG_INFINITY, f64::max), unit);
+        Some(format!(
+            "{}: now {now}, lowest {low}, highest {high}",
+            s.legend
+        ))
+    };
+    let lines: Vec<_> = series.iter().filter_map(line).collect();
+    match lines.is_empty() {
+        true => "No data".into(),
+        false => lines.join("\n"),
+    }
+}
+
 fn latest(s: &MetricSeries) -> Option<f64> {
     s.points.last().map(|p| p.1)
 }

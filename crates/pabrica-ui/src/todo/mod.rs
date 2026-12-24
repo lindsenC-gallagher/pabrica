@@ -528,6 +528,23 @@ impl TodoPage {
                 .or_else(|| logic::step(&order, self.sel.as_ref(), -1));
         }
         let msg = if done { "Done" } else { "Reopened" };
+        let (engine, todo) = (self.engine.clone(), t.todo.id.clone());
+        crate::undo::push(
+            format!("{msg}: {}", crate::undo::quoted(&t.todo.title)),
+            move |cx| {
+                let back = Command::TodoDone {
+                    id: todo,
+                    done: !done,
+                };
+                cx.background_spawn(async move {
+                    if let Err(e) = engine.call(back).await {
+                        eprintln!("pabrica: undo failed: {e}");
+                    }
+                })
+                .detach();
+            },
+            cx,
+        );
         self.send(
             vec![Command::TodoDone {
                 id: t.todo.id.clone(),
@@ -1501,7 +1518,7 @@ fn chip(id: SharedString, text: String, cx: &App) -> gpui::Stateful<gpui::Div> {
 }
 
 impl TodoPage {
-    fn render_prompt(&self, cx: &Context<Self>) -> Option<impl IntoElement> {
+    fn render_prompt(&self, window: &Window, cx: &Context<Self>) -> Option<impl IntoElement> {
         let p = self.prompt.as_ref()?;
         let theme = cx.theme();
         let label = match &p.kind {
@@ -1534,6 +1551,11 @@ impl TodoPage {
         };
         Some(
             bar.key_context(PROMPT)
+                .relative()
+                .child(crate::theme::focus_ring(
+                    p.leave.form().is_focused(window),
+                    cx,
+                ))
                 .on_action(
                     cx.listener(|this, _: &Cancel, window, cx| this.close_prompt(window, cx)),
                 )
@@ -1556,7 +1578,7 @@ impl TodoPage {
                     div()
                         .text_xs()
                         .text_color(theme.muted_foreground)
-                        .child("Enter save · Esc close"),
+                        .child(p.leave.hint("Enter save · Esc close", window)),
                 ),
         )
     }
@@ -1941,7 +1963,7 @@ impl Render for TodoPage {
             crate::keymap::on_jumps(v_flex(), cx, |this, j, _, cx| this.step(j.delta(), cx));
         let list_pane = crate::reading_cursor::on_sections(list_pane, cx, Self::jump_group);
         let theme = cx.theme().clone();
-        let prompt = self.render_prompt(cx);
+        let prompt = self.render_prompt(window, cx);
         let keyed = self.focus.is_focused(window);
         let list = self.render_list(keyed, cx);
         let editor = self

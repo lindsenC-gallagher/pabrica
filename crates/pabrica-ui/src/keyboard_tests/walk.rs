@@ -172,7 +172,14 @@ fn the_rest_response_goes_full_screen_and_resizes_by_the_apps_own_keys() {
         assert!(high(cx) < was, "{style:?}: a bigger editor");
         cx.simulate_keystrokes(big);
         assert!(high(cx) > was, "{style:?}");
-        assert!(rest.read_with(cx, |r, _| r.full), "{style:?}");
+        settle(cx);
+        // The response has the keys now, and takes the same ones as the editor.
+        assert!(rest.read_with(cx, |r, _| r.in_response), "{style:?}");
+        for full in [false, true] {
+            cx.simulate_keystrokes(big);
+            settle(cx);
+            assert_eq!(rest.read_with(cx, |r, _| r.full), full, "{style:?}");
+        }
         cx.simulate_keystrokes("escape");
         settle(cx);
         assert!(!rest.read_with(cx, |r, _| r.full), "{style:?}");

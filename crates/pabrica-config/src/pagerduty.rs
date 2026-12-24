@@ -40,6 +40,10 @@ pub struct PagerDutyConfig {
     /// The runbook a shift start will open, once runbooks exist.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub shift_runbook: Option<String>,
+    /// A new incident opens its runbook by itself, unless I am typing or one is open.
+    pub open_runbook: bool,
+    /// Passed runs in a row that make a canary "recovered". A `canary` cell can name its own number.
+    pub canary_green_runs: u32,
     /// The PagerDuty web app, e.g. `https://acme.pagerduty.com/incidents`, for the DevOps view.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub web_url: Option<String>,
@@ -58,6 +62,8 @@ impl Default for PagerDutyConfig {
             user_id: None,
             shift_lead_mins: 15,
             shift_runbook: None,
+            open_runbook: false,
+            canary_green_runs: 2,
             web_url: None,
         }
     }
@@ -84,6 +90,7 @@ mod tests {
         assert_eq!(c.poll_secs, 60);
         assert_eq!(c.shift_lead_mins, 15);
         assert!(c.web_url.is_none() && c.user_id.is_none() && c.shift_runbook.is_none());
+        assert!(!c.open_runbook && c.canary_green_runs == 2);
         assert_eq!(c.services, ["PABC"]);
         let low = PagerDutyConfig {
             poll_secs: 1,

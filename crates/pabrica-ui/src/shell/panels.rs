@@ -182,6 +182,18 @@ impl Workspace {
         }
     }
 
+    /// The runbook of a new incident, by itself. Never while I type or answer something.
+    pub(super) fn show_runbook(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let typing = (window.context_stack().iter())
+            .any(|c| ["Input", "Terminal"].iter().any(|name| c.contains(name)));
+        if typing || window.has_active_dialog(cx) {
+            return;
+        }
+        let view = Some(pabrica_core::DevopsView::Pagerduty);
+        self.go(pabrica_core::Route::Devops(view), window, cx);
+        self.devops.update(cx, |d, cx| d.show_offered(id, cx));
+    }
+
     pub(super) fn on_event(&mut self, ev: Event, window: &mut Window, cx: &mut Context<Self>) {
         match ev {
             Event::ThemeChanged { theme } => apply_theme(&theme, cx),
@@ -190,6 +202,10 @@ impl Workspace {
                 notification,
                 delivery,
             } => {
+                let incident = notification.dedupe_key.strip_prefix("incident:");
+                if let Some(id) = incident.map(str::to_owned) {
+                    self.devops.update(cx, |d, cx| d.offer_runbook(id, cx));
+                }
                 if delivery.in_app {
                     self.toasts.update(cx, |t, cx| t.push(*notification, cx));
                 }
@@ -597,8 +613,10 @@ impl Workspace {
                 let split = split.and_then(|v| serde_json::from_value(v).ok());
                 ws.rest
                     .update(cx, |r, cx| r.set_split(split.unwrap_or_default(), cx));
-                let books = config.pointer("/features/runbooks") == Some(&true.into());
-                ws.devops.update(cx, |d, cx| d.set_runbooks(books, cx));
+                let on = |path| config.pointer(path) == Some(&true.into());
+                let (books, auto) = (on("/features/runbooks"), on("/pagerduty/open_runbook"));
+                ws.devops
+                    .update(cx, |d, cx| d.set_runbooks(books, auto, cx));
                 if starting {
                     panel::init(ws.engine.clone(), Panels::from_config(&config), cx);
                     window.refresh();

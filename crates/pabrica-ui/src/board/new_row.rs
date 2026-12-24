@@ -248,7 +248,12 @@ pub fn build_row(f: Fields) -> Result<NewRow, &'static str> {
         yolo,
         hold,
     } = f;
-    let (title, link) = (title.trim(), link.trim());
+    let (mut title, mut link) = (title.trim(), link.trim());
+    // The form starts in Link, so words typed there are the title.
+    if title.is_empty() && !link.contains("://") && pabrica_core::bare_work_item_id(link).is_none()
+    {
+        (title, link) = (link, "");
+    }
     if title.is_empty() && link.is_empty() {
         return Err("Give it a title, or paste a PR or work item link.");
     }
@@ -589,7 +594,13 @@ impl Render for NewRowForm {
             .gap_3()
             .p_4()
             .w_full()
-            .child(div().track_focus(&self.rest).text_lg().child("New row"))
+            .on_key_down(cx.listener(|this, ev: &gpui::KeyDownEvent, window, cx| {
+                if crate::kept::sends(ev, window, cx) {
+                    cx.stop_propagation();
+                    this.submit(cx);
+                }
+            }))
+            .child(crate::kept::form_title("New row", &self.rest, window, cx))
             .child(Self::field("Kind", None, kinds, cx))
             .child(Self::field(
                 "Link",
@@ -831,6 +842,18 @@ mod tests {
         assert_eq!((row.title.as_str(), row.url.as_deref()), (url, Some(url)));
         assert!(!row.yolo, "only feature and bug rows take YOLO");
         assert!(row.hold);
+        // Words in Link are the title, and a work item number is a link.
+        for (link, title, url) in [
+            ("Fix it", "Fix it", None),
+            ("AB#12", "AB#12", Some("AB#12")),
+        ] {
+            let row = build_row(Fields {
+                link,
+                ..blank(RowKind::Feature)
+            })
+            .unwrap();
+            assert_eq!((row.title.as_str(), row.url.as_deref()), (title, url));
+        }
         assert!(
             build_row(Fields {
                 title: " ",
