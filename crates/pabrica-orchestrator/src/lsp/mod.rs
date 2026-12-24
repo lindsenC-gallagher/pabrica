@@ -16,7 +16,7 @@ use std::future::Future;
 use std::path::{Path, PathBuf};
 use std::pin::Pin;
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use pabrica_core::{Event, EventBus, LspStatus, RowId};
 use serde_json::Value;
@@ -65,6 +65,9 @@ pub struct Workspace {
 }
 
 const LEFT: &str = "The language server in the dev container stopped, so the one on this PC is used. Types from packages may be missing.";
+
+/// How long a dev container that did not run, or had no server, is not looked at again.
+const LOOK_AGAIN: Duration = Duration::from_secs(30);
 
 /// How long a server may take to answer `initialize`.
 const INIT_TIMEOUT: Duration = Duration::from_secs(120);
@@ -174,7 +177,13 @@ struct Inner {
     /// The rows of a repo that runs in a dev container.
     dev: HashSet<RowId>,
     /// Where the servers of such a row run, once looked up.
-    places: HashMap<(RowId, &'static str), Place>,
+    places: HashMap<(RowId, &'static str), Looked>,
+}
+
+struct Looked {
+    place: Place,
+    /// When to look again, as the container can start later. `None` for one that is decided.
+    again: Option<Instant>,
 }
 
 /// Every row's language servers and open files.
@@ -222,14 +231,29 @@ impl Hub {
             if !inner.dev.contains(row) {
                 return Place::default();
             }
-            if let Some(p) = inner.places.get(&key) {
-                return p.clone();
+            if let Some(p) = inner.places.get(&key)
+                && p.again.is_none_or(|at| Instant::now() < at)
+            {
+                return p.place.clone();
             }
         }
-        let found = self.launch.place(server, root).await;
+        let place = self.launch.place(server, root).await;
+        let again = (place.inside.is_none()).then(|| Instant::now() + LOOK_AGAIN);
         let mut inner = self.lock();
         // Two files opened at once get the same server.
-        inner.places.entry(key).or_insert(found).clone()
+        match inner.places.get(&key) {
+            Some(p) if p.again.is_none() => p.place.clone(),
+            _ => {
+                let looked = Looked { place, again };
+                inner
+                    .places
+                    .entry(key)
+                    .insert_entry(looked)
+                    .get()
+                    .place
+                    .clone()
+            }
+        }
     }
 
     /// Opens a file with its server, starting the server first. Never fails: a file with no
@@ -253,6 +277,10 @@ impl Hub {
             let place = self.place(row, server, &root).await;
             let ws = workspace(server, &root, path);
             let inside = place.inside;
+            if inside.is_some() {
+                // Files opened before the container ran.
+                self.move_files(&(row.clone(), server.id, ws.clone()), inside.clone());
+            }
             (Workspace { inside, ..ws }, place.note)
         };
         let key = (row.clone(), server.id, ws);
@@ -474,23 +502,25 @@ impl Hub {
         if let Err(e) = &started {
             tracing::warn!("{e}");
         }
-        self.leave_container(&key);
+        let place = Place {
+            inside: None,
+            note: Some(LEFT.into()),
+        };
+        let left = Looked { place, again: None };
+        self.lock().places.insert((key.0.clone(), key.1), left);
+        self.move_files(&key, None);
         self.start_for(row, path).await?.0
     }
 
-    /// Moves the files of a server in a container to one on this PC, until the row closes.
-    fn leave_container(&self, old: &Key) {
+    /// Moves the files of a server to the one in a container, or to the one on this PC. Each
+    /// opens there at its next request.
+    fn move_files(&self, old: &Key, to: Option<Inside>) {
         let cell = {
             let mut inner = self.lock();
             for d in inner.docs.values_mut().filter(|d| d.key == *old) {
-                d.key.2.inside = None;
+                d.key.2.inside = to.clone();
                 d.opened = false;
             }
-            let place = Place {
-                inside: None,
-                note: Some(LEFT.into()),
-            };
-            inner.places.insert((old.0.clone(), old.1), place);
             inner.servers.remove(old)
         };
         shut(cell.into_iter().collect());

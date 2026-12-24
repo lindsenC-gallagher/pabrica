@@ -316,6 +316,40 @@ async fn when_the_container_stops_the_file_opens_again_on_this_pc() {
 }
 
 #[tokio::test]
+async fn a_container_that_starts_later_gets_the_open_files_too() {
+    let s = set(false, true, TSGO);
+    let open = |name: &str| {
+        let (hub, row, file) = (s.hub.clone(), s.row.clone(), s.file(name));
+        async move { hub.open(&row, &file, "1".into()).await.server }
+    };
+    let looks = || s.launch.containers.looks.load(Ordering::SeqCst);
+    assert_eq!(open("a.ts").await.as_deref(), Some("host"));
+    s.hub.change(&s.row, &s.file("a.ts"), 2, "2".into());
+    s.launch.containers.up.store(true, Ordering::SeqCst);
+    assert_eq!(open("b.ts").await.as_deref(), Some("host"));
+    assert_eq!(looks(), 1, "not asked again at once");
+
+    for p in s.hub.lock().places.values_mut() {
+        p.again = Some(Instant::now());
+    }
+    assert_eq!(open("c.ts").await.as_deref(), Some("inside"));
+    assert_eq!(looks(), 2);
+    assert_eq!(s.hub.running(), 1, "the one on this PC is gone");
+    s.ask("a.ts", "textDocument/hover").await.unwrap();
+    let mut opened = Vec::new();
+    while let Ok((at, m, p)) = s.seen.try_recv() {
+        if at == "inside" && m == "textDocument/didOpen" {
+            opened.push(p["textDocument"].clone());
+        }
+    }
+    assert_eq!(opened.len(), 2, "{opened:?}");
+    assert_eq!(opened[1]["uri"], "file:///workspaces/shop/a.ts");
+    assert_eq!(opened[1]["text"], "2");
+    open("d.ts").await;
+    assert_eq!(looks(), 2, "found, so not looked for again");
+}
+
+#[tokio::test]
 async fn a_server_that_does_not_start_in_the_container_starts_on_this_pc() {
     let s = set(true, true, TSGO);
     s.launch.broken.store(true, Ordering::SeqCst);
