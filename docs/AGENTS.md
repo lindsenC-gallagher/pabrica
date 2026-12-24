@@ -6,7 +6,7 @@ Read this before you change anything. It applies to every stream in `docs/PLAN.m
 
 1. Read `docs/PLAN.md`, your spec in `docs/specs/`, and `docs/DECISIONS.md`.
 2. Read the public API of `pabrica-core` (`crates/pabrica-core/src/`). That is the shared contract.
-3. Check library docs before using a library. Use the context7 MCP tools if you have them, else `cargo info <crate>` and the source under `~/.cargo/registry/src/`. GPUI is pinned at `=0.3.0` with `gpui-component =1.0.0`: read their source, not your memory.
+3. Check library docs before using a library. Use the context7 MCP tools if you have them, else `cargo info <crate>` and the source under `~/.cargo/registry/src/`. GPUI is pinned at `=0.3.0` with `gpui-component =1.1.0`: read their source, not your memory.
 
 ## Ownership
 

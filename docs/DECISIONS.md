@@ -34,7 +34,7 @@ Each line is a call made without asking, so work could continue. "How to flip" s
 
 | # | Question | Choice | Why | How to flip |
 |---|---|---|---|---|
-| C1 | Which GPUI? | `gpui =0.3.0`, `gpui_platform =0.3.0`, `gpui-component =1.0.0` from crates.io, pinned together | Published, version-locked to each other, and the component kit gives sidebar, input, palette, markdown, themes | Bump all three together in the root `Cargo.toml` |
+| C1 | Which GPUI? | `gpui =0.3.0`, `gpui_platform =0.3.0`, `gpui-component =1.1.0` from crates.io, pinned together | Published, version-locked to each other, and the component kit gives sidebar, input, palette, markdown, themes | Bump `gpui-component`, `gpui-base` and `gpui-kit-assets` together. The kit says which `gpui` it needs (1.1.0 needs 0.3.0). Moved to 1.1.0 on 2026-12-24 |
 | C2 | Rust version | 1.100.1 pinned in `rust-toolchain.toml` | gpui-macros 0.3.0 uses `str::trim_prefix`, unstable on 1.99 | Edit `rust-toolchain.toml` |
 | C3 | Claude SDK | Drive the `claude` CLI's stream-json protocol directly | No official Rust SDK; the Python/TS SDKs do the same | Swap `ClaudeDriver` behind the `AgentDriver` trait |
 | C4 | CI workflow | Parked at `.github/ci.yml.pending` | The ccldd token lacks the `workflow` scope | Grant the scope, `git mv` it to `.github/workflows/ci.yml` |
