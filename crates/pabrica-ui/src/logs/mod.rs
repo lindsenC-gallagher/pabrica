@@ -1691,6 +1691,36 @@ mod tests {
     }
 
     #[test]
+    fn r_lists_the_recent_logs_and_the_one_picked_opens() {
+        let dir = tempfile::tempdir().unwrap();
+        let files = ["a.log", "b.log"].map(|n| dir.path().join(n));
+        files
+            .iter()
+            .for_each(|f| std::fs::write(f, "one\n").unwrap());
+        crate::link_picker::on_page(
+            |window, cx| {
+                let engine = pabrica_core::fixtures::FakeEngine::start();
+                cx.new(|cx| LogsPage::new(engine, window, cx))
+            },
+            move |page, cx| {
+                page.update(cx, |p, _| {
+                    p.dir = dir.path().join("settings");
+                    p.settings = LogSettings::default();
+                    p.settings.recent_files = files.clone().into();
+                });
+                cx.simulate_keystrokes("r");
+                assert!(crate::link_picker::is_open(cx));
+                cx.simulate_keystrokes("j enter");
+                assert!(!crate::link_picker::is_open(cx));
+                page.read_with(cx, |p, cx| {
+                    let open: Vec<_> = p.tabs.iter().map(|t| t.read(cx).title.clone()).collect();
+                    assert_eq!(open, ["b.log"]);
+                });
+            },
+        );
+    }
+
+    #[test]
     fn a_middle_click_closes_the_log_tab_under_it() {
         let run = std::thread::Builder::new()
             .stack_size(8 * 1024 * 1024)

@@ -2558,3 +2558,40 @@ fn the_leader_and_the_tab_keys_work_from_the_files_editor_in_normal_mode() {
         assert_eq!(tabs(cx), (0, None), "Space X closes the tab");
     });
 }
+
+#[test]
+fn the_agent_of_a_task_is_picked_from_a_list_by_key() {
+    big_stack(|| {
+        use pabrica_core::{Command, Reply, TaskKind, TaskStatus};
+        for style in [KeymapStyle::Vim, KeymapStyle::Default] {
+            let mut state = FakeState::sample();
+            let t = (state.tasks.iter_mut())
+                .find(|t| t.kind == TaskKind::HumanReview && t.status == TaskStatus::Waiting)
+                .unwrap();
+            t.kind = TaskKind::Plan;
+            t.status = TaskStatus::Blocked;
+            t.block = Some(pabrica_core::BlockReason::PlanReview);
+            t.assignee = Some(pabrica_core::AgentId::me());
+            let id = t.id.clone();
+            let mut app = gpui::TestAppContext::single();
+            let (ws, cx) = open_with(&mut app, state);
+            cx.update(|_, cx| keymap::apply(&Default::default(), style, cx));
+            open_detail(&ws, pabrica_core::EntityRef::Task(id.clone()), cx);
+            cx.dispatch_action(keymap::detail::Assign);
+            let dialog = |cx: &mut VisualTestContext| cx.update(|w, cx| w.has_active_dialog(cx));
+            assert!(dialog(cx), "{style:?}");
+            let mine = |cx: &mut VisualTestContext| {
+                let engine = ws.read_with(cx, |w, _| w.engine.clone());
+                let Ok(Reply::Task(t)) = engine.call_blocking(Command::TaskGet { id: id.clone() })
+                else {
+                    panic!("no task");
+                };
+                t.view.task.is_assigned_to_me()
+            };
+            cx.simulate_keystrokes("1");
+            assert!(!dialog(cx), "{style:?}");
+            settle_until(cx, |cx| !mine(cx));
+            assert!(!mine(cx), "{style:?}");
+        }
+    });
+}

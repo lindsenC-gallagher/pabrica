@@ -882,6 +882,40 @@ mod tests {
     use super::{short_number, with_unit};
 
     #[test]
+    fn the_time_range_and_the_refresh_are_picked_by_key() {
+        use gpui::AppContext as _;
+        crate::link_picker::on_page(
+            |window, cx| {
+                let engine = pabrica_core::fixtures::FakeEngine::start();
+                cx.new(|cx| super::DevopsPage::new(engine, window, cx))
+            },
+            |page, cx| {
+                page.update(cx, |p, cx| {
+                    p.view = pabrica_core::DevopsView::Dashboards;
+                    let board = super::MetricsDashboard {
+                        title: "Doors".into(),
+                        environment: Some("dev".into()),
+                        range: "1h".into(),
+                        refresh_secs: 0,
+                        panels: vec![],
+                    };
+                    p.metric_files = vec![("doors.yaml".into(), Ok(board))];
+                    p.metrics_pick = Some(0);
+                    cx.notify();
+                });
+                cx.simulate_keystrokes("alt-n");
+                assert!(crate::link_picker::is_open(cx));
+                cx.simulate_keystrokes("j enter");
+                let want = super::TimeRange::Last(super::RANGE_PRESETS[1].1);
+                assert_eq!(page.read_with(cx, |p, _| p.metrics_range), Some(want));
+                cx.simulate_keystrokes("alt-o 2");
+                let want = super::REFRESH_PRESETS[1].1;
+                assert_eq!(page.read_with(cx, |p, _| p.metrics_refresh), Some(want));
+            },
+        );
+    }
+
+    #[test]
     fn hovering_says_how_much_of_what() {
         const GIB: f64 = 1024.0 * 1024.0 * 1024.0;
         assert_eq!(of_total(1.24 * GIB, 62.0, "bytes"), "1.2 of 2 GiB");

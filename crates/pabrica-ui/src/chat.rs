@@ -2657,6 +2657,41 @@ mod draft_tests {
             assert_eq!(names(cx).len() == 1, unsaved, "{state} {left}");
         }
     }
+
+    #[test]
+    fn slash_opens_your_chats_with_the_keys_in_the_filter_box() {
+        crate::link_picker::on_page(
+            |window, cx| {
+                let engine = pabrica_core::fixtures::FakeEngine::start();
+                cx.new(|cx| ChatPanel::new(engine, window, cx))
+            },
+            |panel, cx| {
+                panel.update(cx, |p, _| {
+                    p.chats = ["Jam on the board", "Kiwi numbers"]
+                        .map(|t| Chat {
+                            id: ChatId::from(t),
+                            title: t.into(),
+                            session: pabrica_core::SessionId::from("s"),
+                            allow_writes: false,
+                            updated_at: Default::default(),
+                            subject: None,
+                        })
+                        .into();
+                    p.convo.error = None;
+                });
+                cx.simulate_keystrokes("/");
+                assert!(crate::link_picker::is_open(cx));
+                // `k` and `j` are letters in the box. The fake engine has no chats to give.
+                cx.simulate_keystrokes("k i w i enter");
+                assert!(!crate::link_picker::is_open(cx));
+                crate::link_picker::settle_engine(cx);
+                assert!(
+                    panel.read_with(cx, |p, _| p.convo.error.is_some()),
+                    "asked for it"
+                );
+            },
+        );
+    }
 }
 
 #[cfg(test)]
