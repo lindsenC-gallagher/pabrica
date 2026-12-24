@@ -282,14 +282,30 @@ fn an_s3_folder_opens_and_an_object_is_ticked_by_key() {
 #[test]
 fn a_button_that_has_the_keys_keeps_its_enter() {
     on_log(LINES, |page, cx| {
-        cx.simulate_accessibility_activation();
-        press("1", cx);
-        // From the panel, Tab gets to its first button.
-        press("tab", cx);
-        let (rule, detail) =
-            page.read_with(cx, |p, _| (p.side_rows.focus.clone(), p.focus.clone()));
-        assert!(!cx.update(|w, _| rule.is_focused(w) || detail.is_focused(w)));
+        page.update(cx, |p, cx| {
+            let rule = Rule::simple(
+                pabrica_logs::filter::RuleAction::Highlight,
+                pabrica_logs::filter::Target::Line,
+                pabrica_logs::filter::Op::Contains,
+                "ann",
+            );
+            p.add_rule(rule, cx);
+        });
+        press("j", cx);
+        // From the panel, Tab gets to the button of the rule.
+        press("1 tab", cx);
+        let on = |cx: &mut VisualTestContext| {
+            page.read_with(cx, |p, cx| {
+                p.active_tab().unwrap().read(cx).doc.rules.rules[0].enabled
+            })
+        };
+        assert!(on(cx));
         press("enter", cx);
+        // A button is pressed when the key comes up.
+        let keystroke = gpui::Keystroke::parse("enter").unwrap();
+        cx.simulate_event(gpui::KeyUpEvent { keystroke });
+        draw(cx);
+        assert!(!on(cx), "Enter pressed the button, once");
         assert_eq!(at(page, cx).1, None, "no detail opened");
     });
 }
