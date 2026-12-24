@@ -15,9 +15,6 @@ use crate::stream::{
 
 /// The first message of a session resumed after a restart or a crash.
 pub const RESUME_PROMPT: &str = "Continue where you stopped.";
-/// The first message after the human hands a session back from the terminal.
-pub const TAKEOVER_RESUME_PROMPT: &str =
-    "The human took over for a while. Check the current state and continue.";
 /// How long `Stop` waits for a clean exit before killing the process.
 pub const STOP_GRACE: Duration = Duration::from_secs(5);
 /// How long `Finish` lets the last turn run before killing the process.

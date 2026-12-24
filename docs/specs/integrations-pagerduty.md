@@ -44,7 +44,7 @@ pabrica warns you before each of your on-call shifts starts, and again when it s
 - **Once only:** each alert has a dedupe key from the schedule and start time, so a restart does not repeat it. A shift that carries straight on from another of yours on the same schedule is not a new start. Several escalation levels on one schedule give one alert.
 - **Late start:** if pabrica opens more than 30 minutes into a shift, there is no start alert.
 - **Errors:** a failed read raises one integration problem until a read works again.
-- **Runbook:** `pagerduty.shift_runbook` names the runbook a shift start should open. It is only stored for now. Runbooks are not built, because their format is still open with the user.
+- **Runbook:** `pagerduty.shift_runbook` names the runbook a shift start should open. It is only stored for now: a shift start does not open it. Runbooks for incidents are built (`features.runbooks`), see "Runbooks" in `devops.md`.
 
 ## Open the PagerDuty web page
 
