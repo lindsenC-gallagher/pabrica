@@ -188,3 +188,20 @@ fn the_footer_and_the_cards_show_the_keys_of_the_pane_that_has_them() {
         assert_eq!(keys(cx), ["Esc leave the box"], "{style:?}");
     });
 }
+
+#[test]
+fn a_resize_that_gpui_dropped_is_seen_within_a_second() {
+    in_each(FakeState::sample(), &[(1500., 950.)], |_, cx, style| {
+        let small = gpui::size(px(1100.), px(700.));
+        // As Windows does when the app is busy: the size changes and gpui is not told.
+        cx.update(|window, _| window.resize(small));
+        settle(cx);
+        assert_eq!(cx.update(|w, _| w.viewport_size().width), px(1500.));
+        cx.executor()
+            .advance_clock(std::time::Duration::from_secs(1));
+        settle(cx);
+        assert_eq!(cx.update(|w, _| w.viewport_size()), small, "{style:?}");
+        let end = at("top-end", cx);
+        assert!(end.right() <= small.width, "{style:?} {end:?}");
+    });
+}

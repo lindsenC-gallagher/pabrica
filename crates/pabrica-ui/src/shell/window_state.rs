@@ -13,6 +13,7 @@ use crate::detail::DetailTarget;
 use super::{Tab, Workspace};
 
 const SAVE_EVERY: Duration = Duration::from_secs(3);
+const CHECK_SIZE_EVERY: Duration = Duration::from_secs(1);
 
 /// The window's restorable parts. Pages and the board come back on their own.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -231,6 +232,27 @@ impl Workspace {
                     }
                     last = now;
                 }
+            }
+        })
+        .detach();
+    }
+
+    /// gpui drops a resize that comes while the app is busy, such as in a call to a web view, and
+    /// never asks for the size again. So look at it every second.
+    pub(super) fn follow_size(&self, window: &mut Window, cx: &mut Context<Self>) {
+        // Elsewhere the two sizes can differ by the window's frame.
+        if !cfg!(any(windows, test)) {
+            return;
+        }
+        cx.spawn_in(window, async move |this, cx| {
+            while this.upgrade().is_some() {
+                cx.background_executor().timer(CHECK_SIZE_EVERY).await;
+                // The window alone: its observers update the workspace.
+                let _ = cx.update(|window, cx| {
+                    if window.bounds().size != window.viewport_size() {
+                        window.bounds_changed(cx);
+                    }
+                });
             }
         })
         .detach();

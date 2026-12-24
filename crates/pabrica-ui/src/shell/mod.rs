@@ -635,6 +635,7 @@ impl Workspace {
         });
         ws.load_config(true, window, cx);
         ws.start_window_state(window, cx);
+        ws.follow_size(window, cx);
         ws.load_theme(cx);
         ws.report_screen(cx);
         #[cfg(all(debug_assertions, feature = "demo"))]
