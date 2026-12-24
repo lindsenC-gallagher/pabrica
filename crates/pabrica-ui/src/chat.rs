@@ -1599,7 +1599,7 @@ impl ChatPanel {
             .min_w(px(0.0))
             .gap_2()
             .text_xs()
-            .font_family("monospace")
+            .font_family(theme.mono_font_family.clone())
             .text_color(theme.muted_foreground)
             .child(format!("{} {params}", call.method))
             .child(div().text_color(theme.foreground).child(state));

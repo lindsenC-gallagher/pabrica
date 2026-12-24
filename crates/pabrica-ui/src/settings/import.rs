@@ -257,7 +257,7 @@ impl ImportForm {
                 .text_xs()
                 .child(
                     div()
-                        .font_family("monospace")
+                        .font_family(theme.mono_font_family.clone())
                         .child(format!("{}: {was} -> {now}", c.key)),
                 )
                 .children(why)
@@ -293,7 +293,7 @@ impl ImportForm {
                 col = col.child(
                     div()
                         .text_xs()
-                        .font_family("monospace")
+                        .font_family(theme.mono_font_family.clone())
                         .text_color(color)
                         .child(text.join("\n")),
                 );

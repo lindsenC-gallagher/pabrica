@@ -438,7 +438,7 @@ fn diagram(
                 )
                 .child(
                     div()
-                        .font_family("monospace")
+                        .font_family(theme.mono_font_family.clone())
                         .text_sm()
                         .whitespace_normal()
                         .child(src),

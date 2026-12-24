@@ -330,7 +330,7 @@ pub(super) fn ghplus_view(pane: &DetailPane, pr: &EntityRef, cx: &mut Context<De
                         .rounded_sm()
                         .bg(theme.muted)
                         .text_xs()
-                        .font_family("monospace")
+                        .font_family(theme.mono_font_family.clone())
                         .whitespace_normal()
                         .children(f.text.lines().map(|l| {
                             let c = match l.as_bytes().first() {

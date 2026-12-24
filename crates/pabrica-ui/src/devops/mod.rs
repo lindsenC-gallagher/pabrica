@@ -2832,7 +2832,7 @@ impl DevopsPage {
                             .child(
                                 div()
                                     .text_xs()
-                                    .font_family("monospace")
+                                    .font_family(theme.mono_font_family.clone())
                                     .truncate()
                                     .child(t.id.clone()),
                             )
@@ -2989,7 +2989,7 @@ impl DevopsPage {
                 div()
                     .flex_1()
                     .min_w_0()
-                    .font_family("monospace")
+                    .font_family(theme.mono_font_family.clone())
                     .whitespace_normal()
                     .child(sel(("devops-line-message", i), l.message.clone())),
             )
@@ -3155,7 +3155,7 @@ impl DevopsPage {
                     );
                 }
                 card = card.child(muted(
-                    &format!("{} lines, {} traces", r.lines.len(), r.traces.len()),
+                    &lines_and_traces(r.lines.len(), r.traces.len()),
                     theme,
                 ));
                 let start = r.lines.len().saturating_sub(PANEL_ROWS);
@@ -3321,14 +3321,19 @@ fn section_title(text: &str, theme: &gpui_component::Theme) -> gpui::Div {
         .child(text.to_owned())
 }
 
+fn lines_and_traces(lines: usize, traces: usize) -> String {
+    let s = |n| if n == 1 { "" } else { "s" };
+    format!("{lines} line{}, {traces} trace{}", s(lines), s(traces))
+}
+
 const POD_COLS: [(&str, f32); 7] = [
-    ("Namespace", 140.0),
+    ("Namespace", 90.0),
     ("Name", 0.0),
     ("Ready", 60.0),
-    ("Status", 150.0),
+    ("Status", 140.0),
     ("Restarts", 70.0),
     ("Age", 50.0),
-    ("Node", 160.0),
+    ("Node", 90.0),
 ];
 
 fn cell(text: String, w: f32) -> gpui::Div {
@@ -3821,6 +3826,11 @@ mod kube_view_tests {
 #[cfg(test)]
 mod key_tests {
     use super::*;
+
+    #[test]
+    fn one_trace_is_not_called_traces() {
+        assert_eq!(lines_and_traces(2, 1), "2 lines, 1 trace");
+    }
 
     #[test]
     fn tabs_environments_and_regions_wrap_both_ways() {

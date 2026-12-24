@@ -107,6 +107,9 @@ mod every_icon {
                     continue;
                 }
                 let text = std::fs::read_to_string(&p).unwrap_or_default();
+                // Windows has no font of that name: it draws a proportional one.
+                let generic = concat!("font_family(\"mono", "space\")");
+                assert!(!text.contains(generic), "{} names no font", p.display());
                 for part in text.split("gpui_kit_assets::IconName::").skip(1) {
                     let name: String = part.chars().take_while(|c| c.is_alphanumeric()).collect();
                     let Some(&icon) = names.get(&name) else {

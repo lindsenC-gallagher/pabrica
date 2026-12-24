@@ -1327,7 +1327,7 @@ impl SettingsPage {
                     div()
                         .flex_1()
                         .text_xs()
-                        .font_family("monospace")
+                        .font_family(theme.mono_font_family.clone())
                         .child(shown),
                 )
                 .child(
@@ -1470,7 +1470,7 @@ impl SettingsPage {
                         div()
                             .w(px(220.0))
                             .text_sm()
-                            .font_family("monospace")
+                            .font_family(theme.mono_font_family.clone())
                             .child(b.name.clone()),
                     )
                     .child(
@@ -1550,7 +1550,7 @@ impl SettingsPage {
                         div()
                             .flex_1()
                             .text_sm()
-                            .font_family("monospace")
+                            .font_family(theme.mono_font_family.clone())
                             .child(name),
                     )
                     .child(

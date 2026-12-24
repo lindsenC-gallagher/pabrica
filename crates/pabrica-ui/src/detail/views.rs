@@ -1767,7 +1767,7 @@ pub(super) fn command_block(text: &str, cx: &Context<DetailPane>) -> impl IntoEl
         .p_2()
         .rounded_md()
         .bg(theme.muted)
-        .font_family("monospace")
+        .font_family(theme.mono_font_family.clone())
         .text_xs()
         .text_color(theme.foreground)
         .children(
