@@ -8,8 +8,9 @@ use gpui::{
     ScrollDelta, ScrollEvent, SharedString, StatefulInteractiveElement, Styled, StyledText,
     WeakEntity, Window, canvas, div, fill, point, prelude::*, px, size,
 };
+use gpui_component::button::{Button, ButtonVariants as _};
 use gpui_component::menu::{ContextMenuExt, PopupMenuItem};
-use gpui_component::{ActiveTheme, h_flex, v_flex};
+use gpui_component::{ActiveTheme, Sizable as _, h_flex, v_flex};
 use pabrica_logs::filter::RuleAction;
 use pabrica_logs::parse::{self, Level};
 use pabrica_logs::view::document::Document;
@@ -697,13 +698,15 @@ impl LogTab {
                     .gap_2()
                     .text_xs()
                     .text_color(theme.muted_foreground)
-                    .child(format!("Line {} (Esc closes)", line + 1))
+                    .child(format!("Line {}", line + 1))
                     .child(div().flex_1())
                     .child(
-                        div()
-                            .id("log-detail-close")
-                            .cursor_pointer()
-                            .child("✕")
+                        Button::new("log-detail-close")
+                            .debug_selector(|| "log-detail-close".into())
+                            .label("Close")
+                            .ghost()
+                            .xsmall()
+                            .child(crate::keymap::key_hint("Esc"))
                             .on_click(cx.listener(|this, _, _, cx| {
                                 this.doc.detail_line = None;
                                 cx.notify();

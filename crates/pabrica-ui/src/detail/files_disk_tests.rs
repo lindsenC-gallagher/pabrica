@@ -1226,6 +1226,55 @@ fn the_files_toolbar_shows_its_keys_and_they_work() {
 }
 
 #[test]
+fn a_click_on_a_files_button_works_and_leaves_the_keys_in_the_text() {
+    for mode in KEYS {
+        with_tab(b"one\n", move |tab, cx| {
+            tab.files.update(cx, |f, _| f.tabs[0].preview = false);
+            tab.open("b.txt", cx);
+            tab.files.update(cx, |f, cx| {
+                f.refs = Some(Refs::Found(vec![]));
+                cx.notify();
+            });
+            mode.on(&tab, cx);
+            settle(&tab, cx);
+            let click = |id: &'static str, cx: &mut VisualTestContext| {
+                cx.update(|w, cx| w.draw(cx).clear(cx));
+                let had = cx.update(|w, cx| w.focused(cx));
+                let at = cx.debug_bounds(id).unwrap_or_else(|| panic!("no {id}"));
+                cx.simulate_click(at.center(), gpui::Modifiers::default());
+                settle(&tab, cx);
+                assert_eq!(cx.update(|w, cx| w.focused(cx)), had, "{id} {mode:?}");
+            };
+            let on = |cx: &mut VisualTestContext| {
+                let f = |f: &FilesView, _: &App| (f.outline, f.wrap, f.minimap_on);
+                tab.files.read_with(cx, f)
+            };
+            let was = on(cx);
+            for id in ["files-outline", "files-wrap", "files-map"] {
+                click(id, cx);
+            }
+            assert_eq!(on(cx), (!was.0, !was.1, !was.2), "{mode:?}");
+            click("refs-close", cx);
+            assert!(tab.files.read_with(cx, |f, _| f.refs.is_none()));
+            tab.files.update(cx, |f, cx| {
+                f.refs = Some(Refs::Loading);
+                f.problems = true;
+                cx.notify();
+            });
+            press(REFS_KEYS, &tab, cx);
+            assert!(tab.files.read_with(cx, |f, _| f.refs.is_none()), "{mode:?}");
+            click("problems-close", cx);
+            assert!(!tab.files.read_with(cx, |f, _| f.problems));
+            let left = |cx: &mut VisualTestContext| tab.files.read_with(cx, |f, _| f.tabs.len());
+            let had = left(cx);
+            // The file that is not open: the open one keeps the keys.
+            click("file-tab-x-0", cx);
+            assert_eq!(left(cx), had - 1);
+        });
+    }
+}
+
+#[test]
 fn vim_w_asks_as_well() {
     for keys in [": w enter", ": w q enter"] {
         with_tab(b"one\n", move |tab, cx| {

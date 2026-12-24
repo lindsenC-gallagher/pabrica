@@ -10,8 +10,9 @@ use gpui::{
     AnyElement, AppContext, Context, InteractiveElement, IntoElement, ParentElement, ScrollHandle,
     SharedString, StatefulInteractiveElement, Styled, Task, Window, div, px,
 };
+use gpui_component::button::{Button, ButtonVariants as _};
 use gpui_component::input::{Editor, EditorState, Input, InputEvent, InputState, RopeExt as _};
-use gpui_component::{ActiveTheme, Sizable as _, h_flex, v_flex};
+use gpui_component::{ActiveTheme, IconName, Sizable as _, h_flex, v_flex};
 use lsp_types as lt;
 
 use super::{At, FilesView, LspState, Peek, Quick, SKIP, lsp, quick_open, read_text, symbols};
@@ -685,18 +686,20 @@ impl FilesView {
                     .hover(|s| s.bg(theme.secondary_hover))
                     .child(div().when(t.preview, |d| d.italic()).child(name))
                     .child(
-                        div()
-                            .id(("tab-close", i))
-                            .w(px(16.0))
-                            .text_center()
-                            .rounded(theme.radius)
-                            .hover(|s| s.bg(theme.muted))
-                            .child(if dirty { "●" } else { "×" })
-                            .tooltip(|w, cx| {
-                                let keys = crate::keymap::display_keys(super::CLOSE_KEYS);
-                                let tip = format!("Close ({keys}, or :q in vim)");
-                                gpui_component::tooltip::Tooltip::new(tip).build(w, cx)
+                        Button::new(("tab-close", i))
+                            .debug_selector(move || format!("file-tab-x-{i}"))
+                            .map(|b| match dirty {
+                                true => b.label("●"),
+                                false => b.icon(IconName::Close),
                             })
+                            .ghost()
+                            .xsmall()
+                            // Its key closes it: Tab need not stop at each file.
+                            .tab_stop(false)
+                            .tooltip(format!(
+                                "Close ({}, or :q in vim)",
+                                crate::keymap::display_keys(super::CLOSE_KEYS)
+                            ))
                             .on_click(cx.listener(move |v, _, w, cx| {
                                 cx.stop_propagation();
                                 v.close_tab(i, w, cx);
@@ -769,13 +772,20 @@ impl FilesView {
             ),
             n => format!("{n} problems. F8 and Shift+F8 step through this file's."),
         };
-        Some(self.bottom_panel("problems", head, list, &self.problems_scroll, cx))
+        let close = super::close_button("problems-close", super::PROBLEMS_KEYS).on_click(
+            cx.listener(|v, _, _, cx| {
+                v.problems = false;
+                cx.notify();
+            }),
+        );
+        Some(self.bottom_panel("problems", close, head, list, &self.problems_scroll, cx))
     }
 
-    /// A panel under the editor with a heading, a Close link and a scrolling body.
-    fn bottom_panel(
+    /// A panel under the editor with a heading, a Close button and a scrolling body.
+    pub(super) fn bottom_panel(
         &self,
         id: &'static str,
+        close: Button,
         head: String,
         body: impl IntoElement,
         scroll: &ScrollHandle,
@@ -794,20 +804,7 @@ impl FilesView {
                     .py_1()
                     .text_sm()
                     .child(head)
-                    .child(
-                        div()
-                            .id(id)
-                            .cursor_pointer()
-                            .text_color(theme.muted_foreground)
-                            .child("Close")
-                            .on_click(cx.listener(move |v, _, _, cx| {
-                                match id {
-                                    "problems" => v.problems = false,
-                                    _ => v.peek = None,
-                                }
-                                cx.notify();
-                            })),
-                    ),
+                    .child(close),
             )
             .child(crate::hover_scroll::hover_scroll(id, scroll, body))
             .into_any_element()
@@ -898,26 +895,24 @@ impl FilesView {
                                 .child(format!("Peek: {place}")),
                         )
                         .child(
-                            div()
-                                .id("peek-open")
-                                .cursor_pointer()
-                                .text_color(theme.link)
-                                .child("Open")
+                            Button::new("peek-open")
+                                .label("Open")
+                                .ghost()
+                                .xsmall()
+                                .tooltip("Go to the definition")
+                                .child(crate::keymap::key_hint("F12"))
                                 .on_click(cx.listener(move |v, _, w, cx| {
                                     v.peek = None;
                                     v.open_at(path.clone(), Some(At::Char(at)), w, cx);
                                 })),
                         )
                         .child(
-                            div()
-                                .id("peek-close")
-                                .cursor_pointer()
-                                .text_color(theme.muted_foreground)
-                                .child("Close (Alt+F12)")
-                                .on_click(cx.listener(|v, _, _, cx| {
+                            super::close_button("peek-close", super::PEEK_KEYS).on_click(
+                                cx.listener(|v, _, _, cx| {
                                     v.peek = None;
                                     cx.notify();
-                                })),
+                                }),
+                            ),
                         ),
                 )
                 .child(

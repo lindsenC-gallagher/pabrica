@@ -292,6 +292,7 @@ fn every_action_is_marked_for_the_api_or_the_window() {
         "files::NextProblem",
         "files::NextTab",
         "files::PeekDefinition",
+        "files::CloseReferences",
         "files::PrevProblem",
         "files::PrevTab",
         "files::QuickOpen",

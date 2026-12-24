@@ -1004,10 +1004,14 @@ impl LogsPage {
                     .text_sm()
                     .child(label)
                     .child(
-                        div()
-                            .id(("logs-tab-close", i))
-                            .text_color(theme.muted_foreground)
-                            .child("✕")
+                        Button::new(("logs-tab-close", i))
+                            .debug_selector(move || format!("logs-tab-x-{i}"))
+                            .icon(gpui_component::IconName::Close)
+                            .ghost()
+                            .xsmall()
+                            // Its key closes it: Tab need not stop at each file.
+                            .tab_stop(false)
+                            .tooltip("Close (Ctrl+W)")
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 cx.stop_propagation();
                                 this.close_tab(i, cx)
@@ -1715,6 +1719,43 @@ mod tests {
                 page.read_with(cx, |p, cx| {
                     let open: Vec<_> = p.tabs.iter().map(|t| t.read(cx).title.clone()).collect();
                     assert_eq!(open, ["b.log"]);
+                });
+            },
+        );
+    }
+
+    #[test]
+    fn the_x_of_a_log_and_of_its_line_close_them_and_the_page_keeps_the_keys() {
+        let dir = tempfile::tempdir().unwrap();
+        let files = ["a.log", "b.log"].map(|n| dir.path().join(n));
+        files
+            .iter()
+            .for_each(|f| std::fs::write(f, "one\n").unwrap());
+        crate::link_picker::on_page(
+            |window, cx| {
+                let engine = pabrica_core::fixtures::FakeEngine::start();
+                cx.new(|cx| LogsPage::new(engine, window, cx))
+            },
+            move |page, cx| {
+                page.update(cx, |p, cx| {
+                    p.dir = dir.path().join("settings");
+                    p.settings = LogSettings::default();
+                    files.iter().for_each(|f| assert!(p.open_path(f, cx)));
+                    p.with_active(cx, |t| t.doc.detail_line = Some(0));
+                });
+                let focus = page.read_with(cx, |p, _| p.focus.clone());
+                let mut click = |id: &'static str| {
+                    cx.run_until_parked();
+                    let at = cx.debug_bounds(id).unwrap_or_else(|| panic!("no {id}"));
+                    cx.simulate_click(at.center(), gpui::Modifiers::default());
+                    assert!(cx.update(|w, _| focus.is_focused(w)), "{id}");
+                };
+                click("log-detail-close");
+                click("logs-tab-x-0");
+                page.read_with(cx, |p, cx| {
+                    assert_eq!(p.tabs.len(), 1);
+                    let t = p.active_tab().unwrap().read(cx);
+                    assert_eq!((t.title.as_str(), t.doc.detail_line), ("b.log", None));
                 });
             },
         );

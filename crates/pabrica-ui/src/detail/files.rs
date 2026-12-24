@@ -46,11 +46,14 @@ use gpui::{
     ParentElement, Render, ScrollHandle, SharedString, StatefulInteractiveElement, Styled,
     Subscription, Task, Window, div, px,
 };
+use gpui_component::button::{Button, ButtonVariants as _};
 use gpui_component::input::{
     Backspace, DefinitionProvider, Editor, EditorState, GoToDefinition, HoverProvider, Input,
     InputEvent, InputState, Rope, RopeExt,
 };
-use gpui_component::{ActiveTheme, Icon, Sizable as _, WindowExt as _, h_flex, v_flex};
+use gpui_component::{
+    ActiveTheme, Icon, Selectable as _, Sizable as _, WindowExt as _, h_flex, v_flex,
+};
 use lsp::LspClient;
 use lsp_types as lt;
 use pabrica_core::{
@@ -85,6 +88,7 @@ gpui::actions!(
         PrevProblem,
         ToggleProblems,
         PeekDefinition,
+        CloseReferences,
         ToggleChanges,
         CloseFile,
         FindHere,
@@ -162,6 +166,8 @@ const MINIMAP_KEYS: &str = "alt-m";
 pub(super) const CLOSE_KEYS: &str = "ctrl-f4";
 
 /// For text another row left. None is a vim key or a page's key.
+const REFS_KEYS: &str = "alt-shift-f12";
+const PEEK_KEYS: &str = "alt-f12";
 const USE_KEYS: &str = "alt-u";
 const LEAVE_KEYS: &str = "alt-shift-u";
 const DELETE_KEYS: &str = "alt-shift-d";
@@ -528,7 +534,8 @@ impl FilesView {
                 KeyBinding::new("ctrl-pageup", PrevTab, Some(CONTEXT)),
                 KeyBinding::new("f8", NextProblem, Some(CONTEXT)),
                 KeyBinding::new("shift-f8", PrevProblem, Some(CONTEXT)),
-                KeyBinding::new("alt-f12", PeekDefinition, Some(CONTEXT)),
+                KeyBinding::new(PEEK_KEYS, PeekDefinition, Some(CONTEXT)),
+                KeyBinding::new(REFS_KEYS, CloseReferences, Some(CONTEXT)),
                 KeyBinding::new(CHANGES_KEYS, ToggleChanges, Some(CONTEXT)),
                 KeyBinding::new("/", FindHere, Some(TREE)),
             ]);
@@ -1835,37 +1842,22 @@ impl FilesView {
                 );
             }
         }
-        let panel = v_flex()
-            .flex_none()
-            .max_h(px(220.0))
-            .border_t_1()
-            .border_color(theme.border)
-            .child(
-                h_flex()
-                    .justify_between()
-                    .px_3()
-                    .py_1()
-                    .text_sm()
-                    .child(head)
-                    .child(
-                        div()
-                            .id("refs-close")
-                            .cursor_pointer()
-                            .text_color(theme.muted_foreground)
-                            .child("Close")
-                            .on_click(cx.listener(|v, _, _, cx| {
-                                v.refs = None;
-                                cx.notify();
-                            })),
-                    ),
-            )
-            .child(crate::hover_scroll::hover_scroll(
-                "files-refs",
-                &self.refs_scroll,
-                list,
-            ));
-        Some(panel.into_any_element())
+        let close = close_button("refs-close", REFS_KEYS).on_click(cx.listener(|v, _, _, cx| {
+            v.refs = None;
+            cx.notify();
+        }));
+        Some(self.bottom_panel("files-refs", close, head, list, &self.refs_scroll, cx))
     }
+}
+
+/// "Close" with its key, for a panel under the editor.
+fn close_button(id: &'static str, keys: &str) -> Button {
+    Button::new(id)
+        .debug_selector(move || id.into())
+        .label("Close")
+        .ghost()
+        .xsmall()
+        .child(crate::keymap::key_hint(&crate::keymap::display_keys(keys)))
 }
 
 /// The hits for a references reply, each with its line's text.
@@ -2072,17 +2064,13 @@ impl Render for FilesView {
                     .or_else(|| self.note.clone())
                     .or_else(|| self.lsp_status());
                 let button = |id: &'static str, label: String, on: bool, keys: &str| {
-                    h_flex()
-                        .id(id)
+                    Button::new(id)
                         .debug_selector(move || id.into())
                         .flex_none()
-                        .gap_1()
-                        .px_1()
-                        .rounded(theme.radius)
-                        .cursor_pointer()
-                        .when(on, |d| d.bg(theme.accent))
-                        .hover(|s| s.bg(theme.secondary_hover))
-                        .child(label)
+                        .label(label)
+                        .ghost()
+                        .xsmall()
+                        .selected(on)
                         .child(crate::keymap::key_hint(&crate::keymap::display_keys(keys)))
                 };
                 let problems = self.diags.values().map(Vec::len).sum::<usize>();
@@ -2097,7 +2085,7 @@ impl Render for FilesView {
                     .when(self.changes.files.contains_key(&self.rel(&path).replace('\\', "/")), |d| {
                         d.child(
                             button("files-diff", self.changes.mode_label().into(), self.changes.mode.is_some(), CHANGES_KEYS)
-                                .tooltip(|w, cx| gpui_component::tooltip::Tooltip::new("Show the PR's changes to this file: inline, side by side, or off").build(w, cx))
+                                .tooltip("Show the PR's changes to this file: inline, side by side, or off")
                                 .on_click(cx.listener(|v, _, w, cx| v.toggle_changes(w, cx))),
                         )
                     })
@@ -2120,7 +2108,7 @@ impl Render for FilesView {
                     )
                     .child(
                         button("files-map", "Minimap".into(), self.minimap_on, MINIMAP_KEYS)
-                            .tooltip(|w, cx| gpui_component::tooltip::Tooltip::new("Show the whole file small beside the code, when there is room").build(w, cx))
+                            .tooltip("Show the whole file small beside the code, when there is room")
                             .on_click(cx.listener(|v, _, _, cx| v.toggle_minimap(cx))),
                     )
                     .children(self.vim.as_ref().map(|v| {
@@ -2203,6 +2191,10 @@ impl Render for FilesView {
                 cx.notify();
             }))
             .on_action(cx.listener(|v, _: &PeekDefinition, w, cx| v.peek_definition(w, cx)))
+            .on_action(cx.listener(|v, _: &CloseReferences, _, cx| {
+                v.refs = None;
+                cx.notify();
+            }))
             .on_action(cx.listener(|v, _: &ToggleChanges, w, cx| v.toggle_changes(w, cx)))
             .on_action(cx.listener(|v, _: &CloseFile, w, cx| v.close_file(vim::Close::Ask, w, cx)))
             .on_action(cx.listener(|v, _: &FindHere, w, cx| v.find_here(w, cx)))
