@@ -70,28 +70,34 @@ pub struct Lightbox {
     focus: FocusHandle,
 }
 
+/// The keys, once. At the start of the app, so the key sheet and the search for a key have them.
+pub(crate) fn bind(cx: &mut App) {
+    if cx.has_global::<KeysBound>() {
+        return;
+    }
+    cx.set_global(KeysBound);
+    let c = Some(CONTEXT);
+    cx.bind_keys([
+        KeyBinding::new("=", ZoomIn, c),
+        KeyBinding::new("+", ZoomIn, c),
+        KeyBinding::new("shift-=", ZoomIn, c),
+        KeyBinding::new("-", ZoomOut, c),
+        KeyBinding::new("0", Fit, c),
+        KeyBinding::new("f", Fit, c),
+        KeyBinding::new("h", PanLeft, c),
+        KeyBinding::new("left", PanLeft, c),
+        KeyBinding::new("l", PanRight, c),
+        KeyBinding::new("right", PanRight, c),
+        KeyBinding::new("k", PanUp, c),
+        KeyBinding::new("up", PanUp, c),
+        KeyBinding::new("j", PanDown, c),
+        KeyBinding::new("down", PanDown, c),
+    ]);
+}
+
 impl Lightbox {
     fn new(image: Arc<Image>, svg: &str, cx: &mut Context<Self>) -> Self {
-        if !cx.has_global::<KeysBound>() {
-            cx.set_global(KeysBound);
-            let c = Some(CONTEXT);
-            cx.bind_keys([
-                KeyBinding::new("=", ZoomIn, c),
-                KeyBinding::new("+", ZoomIn, c),
-                KeyBinding::new("shift-=", ZoomIn, c),
-                KeyBinding::new("-", ZoomOut, c),
-                KeyBinding::new("0", Fit, c),
-                KeyBinding::new("f", Fit, c),
-                KeyBinding::new("h", PanLeft, c),
-                KeyBinding::new("left", PanLeft, c),
-                KeyBinding::new("l", PanRight, c),
-                KeyBinding::new("right", PanRight, c),
-                KeyBinding::new("k", PanUp, c),
-                KeyBinding::new("up", PanUp, c),
-                KeyBinding::new("j", PanDown, c),
-                KeyBinding::new("down", PanDown, c),
-            ]);
-        }
+        bind(cx);
         Self {
             focus: cx.focus_handle(),
             image,

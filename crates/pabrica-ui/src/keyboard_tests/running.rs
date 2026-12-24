@@ -90,7 +90,7 @@ fn hold_by_key(ws: &Entity<Workspace>, row: &RowId, style: &str, cx: &mut Visual
     });
     settle(cx);
     let vim = style == "Vim";
-    cx.simulate_keystrokes(if vim { "space w h" } else { "shift-h" });
+    cx.simulate_keystrokes(if vim { "space m h" } else { "shift-h" });
     settle(cx);
     settle_question(cx);
 }

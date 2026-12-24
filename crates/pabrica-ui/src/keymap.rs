@@ -27,6 +27,8 @@ gpui::actions!(
         ShowPrs,
         ShowSettings,
         OpenPalette,
+        SearchKeys,
+        CloseSidePanel,
         ToggleKeyHints,
         ToggleSidebar,
         TogglePinDetail,
@@ -501,7 +503,15 @@ pub static SHORTCUTS: &[Shortcut] = &[
         None,
         || Box::new(TogglePinDetail),
         NAV,
-        "Pin or float the detail pane",
+        "Pin or float the side panel",
+        true,
+    ),
+    s(
+        "ctrl-shift-w",
+        Some("!Terminal"),
+        || Box::new(CloseSidePanel),
+        NAV,
+        "Close the side panel",
         true,
     ),
     s(
@@ -527,6 +537,14 @@ pub static SHORTCUTS: &[Shortcut] = &[
         TOOLS,
         "Search and commands",
         false,
+    ),
+    s(
+        "ctrl-/",
+        Some("!Terminal"),
+        || Box::new(SearchKeys),
+        TOOLS,
+        "Find a key by what it does",
+        true,
     ),
     s(
         "ctrl-j",
@@ -2014,13 +2032,13 @@ pub static VIM_MOVED: &[Moved] = &[
         keys: "shift-h",
         context: Some("Board"),
         action: "board::ToggleHold",
-        leader: "space w h",
+        leader: "space m h",
     },
     Moved {
         keys: "g",
         context: Some("Board"),
         action: "board::ToggleGraveyard",
-        leader: "space w g",
+        leader: "space m g",
     },
 ];
 

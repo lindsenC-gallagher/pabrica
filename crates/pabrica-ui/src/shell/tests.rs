@@ -352,6 +352,8 @@ fn every_action_is_marked_for_the_api_or_the_window() {
         "pabrica::AskAbout",
         "pabrica::AskText",
         "pabrica::CloseAppTab",
+        "pabrica::CloseSidePanel",
+        "pabrica::SearchKeys",
         "pabrica::Leader",
         "pabrica::MoveAppTabLeft",
         "pabrica::MoveAppTabRight",

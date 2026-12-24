@@ -506,57 +506,63 @@ struct Peek {
     editor: Entity<EditorState>,
 }
 
+/// The keys, once. At the start of the app, so the key sheet and the search for a key have them.
+pub(crate) fn bind(cx: &mut App) {
+    if cx.has_global::<KeysBound>() {
+        return;
+    }
+    cx.set_global(KeysBound);
+    cx.bind_keys([
+        KeyBinding::new("f12", GoToDefinition, Some(CONTEXT)),
+        KeyBinding::new("shift-f12", FindReferences, Some(CONTEXT)),
+        KeyBinding::new(SAVE_KEYS, SaveFile, Some(CONTEXT)),
+        KeyBinding::new(USE_KEYS, UseUnsaved, Some(CONTEXT)),
+        KeyBinding::new(LEAVE_KEYS, LeaveUnsaved, Some(CONTEXT)),
+        KeyBinding::new(DELETE_KEYS, DeleteUnsaved, Some(CONTEXT)),
+        KeyBinding::new("j", TreeDown, Some(TREE)),
+        KeyBinding::new("down", TreeDown, Some(TREE)),
+        KeyBinding::new("k", TreeUp, Some(TREE)),
+        KeyBinding::new("up", TreeUp, Some(TREE)),
+        KeyBinding::new("l", TreeOpen, Some(TREE)),
+        KeyBinding::new("enter", TreeOpen, Some(TREE)),
+        KeyBinding::new("h", TreeClose, Some(TREE)),
+        KeyBinding::new("escape", TreeLeave, Some(TREE)),
+    ]);
+    cx.bind_keys(crate::keymap::jump_bindings(TREE));
+    cx.bind_keys(crate::keymap::half_bindings(TREE));
+    cx.bind_keys([
+        KeyBinding::new("down", QuickNext, Some(QUICK)),
+        KeyBinding::new("up", QuickPrev, Some(QUICK)),
+        KeyBinding::new("enter", QuickPick, Some(QUICK)),
+        KeyBinding::new("escape", QuickClose, Some(QUICK)),
+        KeyBinding::new(WRAP_KEYS, ToggleWrap, Some(CONTEXT)),
+        KeyBinding::new(MINIMAP_KEYS, ToggleMinimap, Some(CONTEXT)),
+        KeyBinding::new(PROBLEMS_KEYS, ToggleProblems, Some(CONTEXT)),
+        KeyBinding::new(CLOSE_KEYS, CloseFile, Some(CONTEXT)),
+        KeyBinding::new("ctrl-shift-o", SymbolInFile, Some(CONTEXT)),
+        KeyBinding::new("ctrl-t", SymbolInRepo, Some(CONTEXT)),
+        KeyBinding::new(OUTLINE_KEYS, ToggleOutline, Some(CONTEXT)),
+        KeyBinding::new("ctrl-pagedown", NextTab, Some(CONTEXT)),
+        KeyBinding::new("ctrl-pageup", PrevTab, Some(CONTEXT)),
+        KeyBinding::new("]", NextTab, Some(TREE)),
+        KeyBinding::new("[", PrevTab, Some(TREE)),
+        KeyBinding::new("ctrl-shift-pagedown", MoveTabRight, Some(CONTEXT)),
+        KeyBinding::new("ctrl-shift-pageup", MoveTabLeft, Some(CONTEXT)),
+        KeyBinding::new("f8", NextProblem, Some(CONTEXT)),
+        KeyBinding::new("shift-f8", PrevProblem, Some(CONTEXT)),
+        KeyBinding::new(PEEK_KEYS, PeekDefinition, Some(CONTEXT)),
+        KeyBinding::new(REFS_KEYS, CloseReferences, Some(CONTEXT)),
+        KeyBinding::new(PICK_REF_KEYS, PickReference, Some(CONTEXT)),
+        KeyBinding::new(CHANGES_KEYS, ToggleChanges, Some(CONTEXT)),
+        KeyBinding::new(CHANGED_KEYS, PickChanged, Some(CONTEXT)),
+        KeyBinding::new("/", FindHere, Some(TREE)),
+    ]);
+}
+
 impl FilesView {
     /// Asks the engine for the row's folder (readying its worktree or clone if needed).
     pub fn new(engine: EngineHandle, row: RowId, cx: &mut Context<Self>) -> Self {
-        if !cx.has_global::<KeysBound>() {
-            cx.set_global(KeysBound);
-            cx.bind_keys([
-                KeyBinding::new("f12", GoToDefinition, Some(CONTEXT)),
-                KeyBinding::new("shift-f12", FindReferences, Some(CONTEXT)),
-                KeyBinding::new(SAVE_KEYS, SaveFile, Some(CONTEXT)),
-                KeyBinding::new(USE_KEYS, UseUnsaved, Some(CONTEXT)),
-                KeyBinding::new(LEAVE_KEYS, LeaveUnsaved, Some(CONTEXT)),
-                KeyBinding::new(DELETE_KEYS, DeleteUnsaved, Some(CONTEXT)),
-                KeyBinding::new("j", TreeDown, Some(TREE)),
-                KeyBinding::new("down", TreeDown, Some(TREE)),
-                KeyBinding::new("k", TreeUp, Some(TREE)),
-                KeyBinding::new("up", TreeUp, Some(TREE)),
-                KeyBinding::new("l", TreeOpen, Some(TREE)),
-                KeyBinding::new("enter", TreeOpen, Some(TREE)),
-                KeyBinding::new("h", TreeClose, Some(TREE)),
-                KeyBinding::new("escape", TreeLeave, Some(TREE)),
-            ]);
-            cx.bind_keys(crate::keymap::jump_bindings(TREE));
-            cx.bind_keys(crate::keymap::half_bindings(TREE));
-            cx.bind_keys([
-                KeyBinding::new("down", QuickNext, Some(QUICK)),
-                KeyBinding::new("up", QuickPrev, Some(QUICK)),
-                KeyBinding::new("enter", QuickPick, Some(QUICK)),
-                KeyBinding::new("escape", QuickClose, Some(QUICK)),
-                KeyBinding::new(WRAP_KEYS, ToggleWrap, Some(CONTEXT)),
-                KeyBinding::new(MINIMAP_KEYS, ToggleMinimap, Some(CONTEXT)),
-                KeyBinding::new(PROBLEMS_KEYS, ToggleProblems, Some(CONTEXT)),
-                KeyBinding::new(CLOSE_KEYS, CloseFile, Some(CONTEXT)),
-                KeyBinding::new("ctrl-shift-o", SymbolInFile, Some(CONTEXT)),
-                KeyBinding::new("ctrl-t", SymbolInRepo, Some(CONTEXT)),
-                KeyBinding::new(OUTLINE_KEYS, ToggleOutline, Some(CONTEXT)),
-                KeyBinding::new("ctrl-pagedown", NextTab, Some(CONTEXT)),
-                KeyBinding::new("ctrl-pageup", PrevTab, Some(CONTEXT)),
-                KeyBinding::new("]", NextTab, Some(TREE)),
-                KeyBinding::new("[", PrevTab, Some(TREE)),
-                KeyBinding::new("ctrl-shift-pagedown", MoveTabRight, Some(CONTEXT)),
-                KeyBinding::new("ctrl-shift-pageup", MoveTabLeft, Some(CONTEXT)),
-                KeyBinding::new("f8", NextProblem, Some(CONTEXT)),
-                KeyBinding::new("shift-f8", PrevProblem, Some(CONTEXT)),
-                KeyBinding::new(PEEK_KEYS, PeekDefinition, Some(CONTEXT)),
-                KeyBinding::new(REFS_KEYS, CloseReferences, Some(CONTEXT)),
-                KeyBinding::new(PICK_REF_KEYS, PickReference, Some(CONTEXT)),
-                KeyBinding::new(CHANGES_KEYS, ToggleChanges, Some(CONTEXT)),
-                KeyBinding::new(CHANGED_KEYS, PickChanged, Some(CONTEXT)),
-                KeyBinding::new("/", FindHere, Some(TREE)),
-            ]);
-        }
+        bind(cx);
         Self::watch_unsaved(cx);
         drafts(cx).update(cx, |d, cx| {
             d.follow(engine.clone(), cx);

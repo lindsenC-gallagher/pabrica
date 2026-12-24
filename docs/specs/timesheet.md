@@ -84,7 +84,7 @@ The **Timesheet** page sits in the sidebar (Alt+W, or Space T). `features.timesh
 
 ### Keys
 
-The page has the keys as soon as it opens. They are the same in both key styles, and each button's tooltip names its key. In vim style `Space w` lists them, and the `?` sheet does in both.
+The page has the keys as soon as it opens. They are the same in both key styles, and each button's tooltip names its key. In vim style `Space m` lists them, and the `?` sheet does in both.
 
 | Key | What it does |
 |---|---|

@@ -87,6 +87,8 @@ pub enum Group {
     WorkItems,
     Artifacts,
     Commands,
+    /// What each key does, for `?`.
+    Keys,
 }
 
 impl Group {
@@ -102,6 +104,7 @@ impl Group {
             Group::WorkItems => "Work items",
             Group::Artifacts => "Artifacts and decisions",
             Group::Commands => "Commands",
+            Group::Keys => "Keys",
         }
     }
 
@@ -130,6 +133,8 @@ pub enum Scope {
     Agents,
     /// `t:`
     Todos,
+    /// `?`: every key, by what it does.
+    Keys,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -146,6 +151,8 @@ pub fn parse_query(raw: &str) -> Query {
         (Scope::Numbers, r)
     } else if let Some(r) = raw.strip_prefix('@') {
         (Scope::Agents, r)
+    } else if let Some(r) = raw.strip_prefix('?') {
+        (Scope::Keys, r)
     } else if let Some(r) = raw.strip_prefix("t:") {
         (Scope::Todos, r)
     } else {
@@ -161,7 +168,7 @@ impl Query {
     /// The engine search this query needs, if any.
     pub fn search(&self) -> Option<SearchQuery> {
         let kinds = match self.scope {
-            Scope::Commands => return None,
+            Scope::Commands | Scope::Keys => return None,
             Scope::All => vec![],
             Scope::Numbers => vec![SearchKind::Pr, SearchKind::WorkItem],
             Scope::Agents => vec![SearchKind::Agent, SearchKind::Session],
@@ -191,6 +198,7 @@ impl Query {
             Scope::Numbers => matches!(group, Group::PullRequests | Group::WorkItems),
             Scope::Agents => group == Group::Agents,
             Scope::Todos => group == Group::Todos,
+            Scope::Keys => group == Group::Keys,
         }
     }
 }
@@ -213,6 +221,7 @@ pub struct PaletteCommand {
 
 /// The palette's commands: every keyboard action, then one per theme.
 pub fn commands(themes: &[String], keys: &ActiveKeys) -> Vec<PaletteCommand> {
+    let vim = keys.vim();
     SHORTCUTS
         .iter()
         .filter(|s| s.command)
@@ -225,7 +234,7 @@ pub fn commands(themes: &[String], keys: &ActiveKeys) -> Vec<PaletteCommand> {
             entries.iter().filter_map(move |e| {
                 Some(PaletteCommand {
                     label: format!("{name}: {}", e.label()),
-                    keys: Some(format!("space w {}", e.key)),
+                    keys: vim.then(|| format!("space {} {}", crate::leader::SCREEN, e.key)),
                     run: Run::Page(e.action()?),
                 })
             })
@@ -234,7 +243,7 @@ pub fn commands(themes: &[String], keys: &ActiveKeys) -> Vec<PaletteCommand> {
             crate::leader::filter_menu(p).filter_map(move |e| {
                 Some(PaletteCommand {
                     label: format!("{}: Filter by {}", p.label(), e.label()),
-                    keys: Some(format!("space f {}", e.key)),
+                    keys: vim.then(|| format!("space f {}", e.key)),
                     run: Run::Page(e.action()?),
                 })
             })
@@ -247,8 +256,121 @@ pub fn commands(themes: &[String], keys: &ActiveKeys) -> Vec<PaletteCommand> {
         .collect()
 }
 
+/// One action and all its keys, for `?`.
+#[derive(Debug)]
+pub struct KeyLine {
+    action: &'static str,
+    /// The page whose keys these are; `None` for a command.
+    page: Option<&'static str>,
+    label: String,
+    keys: String,
+    /// The command Enter runs, by its place in the list.
+    command: Option<usize>,
+}
+
+/// Every action with a key: the commands, the app's shortcuts, then the keys of each page.
+pub fn key_lines(commands: &[PaletteCommand], cx: &App) -> Vec<KeyLine> {
+    let active = ActiveKeys::get(cx);
+    let mut out: Vec<KeyLine> = Vec::new();
+    let mut add = |l: KeyLine| {
+        let same = |k: &&mut KeyLine| {
+            k.action == l.action && !l.action.is_empty() && (k.page.is_none() || k.page == l.page)
+        };
+        match out.iter_mut().find(same) {
+            Some(k) if k.keys.is_empty() => k.keys = l.keys,
+            Some(k) if !l.keys.is_empty() => crate::key_sheet::add_keys(&mut k.keys, &l.keys),
+            Some(_) => {}
+            None => out.push(l),
+        }
+    };
+    for (i, c) in commands.iter().enumerate() {
+        let action = match &c.run {
+            Run::Action(a) => a().name(),
+            Run::Page(name) => name,
+            Run::Theme(_) => continue,
+        };
+        add(KeyLine {
+            action,
+            page: None,
+            label: c.label.clone(),
+            keys: c.keys.as_deref().map(display_keys).unwrap_or_default(),
+            command: Some(i),
+        });
+    }
+    let vim: &[_] = if active.vim() {
+        crate::keymap::VIM_SHORTCUTS
+    } else {
+        &[]
+    };
+    for s in SHORTCUTS.iter().chain(vim) {
+        add(KeyLine {
+            action: (s.action)().name(),
+            page: None,
+            label: s.help.to_owned(),
+            keys: display_keys(&active.keys(s)),
+            command: None,
+        });
+    }
+    if active.vim() {
+        for e in crate::leader::WINDOWS.iter().filter(|e| !e.quiet) {
+            add(KeyLine {
+                action: e.action().unwrap_or_default(),
+                page: None,
+                label: e.label().to_owned(),
+                keys: display_keys(&format!("space w {}", e.key)),
+                command: None,
+            });
+        }
+    }
+    for (page, contexts) in crate::key_sheet::PAGES {
+        for (action, keys) in crate::key_sheet::page_keys(contexts, cx) {
+            add(KeyLine {
+                action,
+                page: Some(page),
+                label: format!("{page}: {}", crate::key_sheet::humanize(action)),
+                keys,
+                command: None,
+            });
+        }
+    }
+    if active.vim() {
+        for (keys, help) in crate::key_sheet::WEB {
+            add(KeyLine {
+                action: "",
+                page: Some("Web page"),
+                label: format!("Web page: {help}"),
+                keys: (*keys).to_owned(),
+                command: None,
+            });
+        }
+    }
+    out.retain(|l| !l.keys.is_empty());
+    out
+}
+
+/// The lines for `text`, which says what the key does, or names the key.
+pub fn key_entries(lines: &[KeyLine], text: &str) -> Vec<Entry> {
+    let key = text.to_lowercase();
+    let mut out: Vec<Entry> = (lines.iter())
+        .filter_map(|l| {
+            let named = l.keys.to_lowercase().split(" / ").any(|k| k == key);
+            Some(Entry {
+                group: Group::Keys,
+                title: l.label.clone(),
+                subtitle: l.keys.clone(),
+                target: l.command.map_or(Target::Key, Target::Command),
+                score: if named { 4.0 } else { fuzzy(&l.label, text)? },
+            })
+        })
+        .collect();
+    out.sort_by(|a, b| b.score.total_cmp(&a.score));
+    out
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub enum Target {
+    /// Only tells its keys: the action needs its own page.
+    Key,
     Go(Route),
     /// Index into the command list.
     Command(usize),
@@ -646,6 +768,7 @@ pub struct Palette {
     hits: Vec<SearchHit>,
     agents: Vec<Agent>,
     commands: Vec<PaletteCommand>,
+    keys: Vec<KeyLine>,
     recent: Vec<RecentItem>,
     /// The sidebar's pinned pages: title and URL.
     pins: Vec<(String, String)>,
@@ -667,15 +790,37 @@ impl Palette {
             query: parse_query(""),
             hits: Vec::new(),
             agents: Vec::new(),
-            commands: commands(&[], &ActiveKeys::get(cx)),
+            commands: Vec::new(),
+            keys: Vec::new(),
             recent: Vec::new(),
             pins: Vec::new(),
             entries: Vec::new(),
             _search: None,
             focus: cx.focus_handle(),
         };
+        p.set_commands(&[], cx);
         p.rerank();
         p
+    }
+
+    /// The titles and right-hand texts of the results.
+    #[cfg(test)]
+    pub(crate) fn results(&self) -> Vec<(String, String)> {
+        let all = self.entries.iter();
+        all.map(|e| (e.title.clone(), e.subtitle.clone())).collect()
+    }
+
+    fn set_commands(&mut self, themes: &[String], cx: &App) {
+        self.commands = commands(themes, &ActiveKeys::get(cx));
+        self.keys = key_lines(&self.commands, cx);
+        // The default style has no leader: a page's command shows the key it has on that page.
+        for l in &self.keys {
+            if let Some(c) = l.command.and_then(|i| self.commands.get_mut(i))
+                && c.keys.is_none()
+            {
+                c.keys = Some(l.keys.clone());
+            }
+        }
     }
 
     /// Types `text` into the search box, as if from the keyboard (demo steps only).
@@ -698,10 +843,11 @@ impl Palette {
         self.focus.contains_focused(window, cx)
     }
 
-    /// Clears the query, reloads agents, themes and recent items, and takes focus.
-    pub fn open(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.state.update(cx, |s, cx| s.set_query("", window, cx));
-        self.set_query("", cx);
+    /// Starts at `query`, reloads agents, themes and recent items, and takes focus.
+    pub fn open(&mut self, query: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let text = query.to_owned();
+        self.state.update(cx, |s, cx| s.set_query(text, window, cx));
+        self.set_query(query, cx);
         self.state.update(cx, |s, cx| s.focus(window, cx));
         let engine = self.engine.clone();
         cx.spawn(async move |this, cx| {
@@ -722,7 +868,7 @@ impl Palette {
                     // No theme service (e.g. the fake engine): offer the built-ins.
                     _ => vec!["pabrica-dark".into(), "pabrica-light".into()],
                 };
-                p.commands = commands(&names, &ActiveKeys::get(cx));
+                p.set_commands(&names, cx);
                 if let Ok(Reply::Config(c)) = &config {
                     p.pins = pins_of(c.pointer("/ui/pins").unwrap_or(&serde_json::Value::Null));
                 }
@@ -760,6 +906,10 @@ impl Palette {
     }
 
     fn rerank(&mut self) {
+        if self.query.scope == Scope::Keys {
+            self.entries = key_entries(&self.keys, &self.query.text);
+            return;
+        }
         let entries = rank(
             &self.query,
             &self.hits,
@@ -782,6 +932,7 @@ impl Palette {
             },
             Target::NewRow(kind, url) => PaletteEvent::NewRow(*kind, url.clone()),
             Target::Web(url) => PaletteEvent::Web(url.clone()),
+            Target::Key => PaletteEvent::Dismissed,
             Target::Pin(url, title) => {
                 self.pin(url.clone(), title.clone(), cx);
                 PaletteEvent::Dismissed
@@ -792,6 +943,7 @@ impl Palette {
             Target::Command(_) => "command",
             Target::NewRow(..) => "new_row",
             Target::Web(_) => "web",
+            Target::Key => "key",
             Target::Pin(..) => "pin",
         };
         let payload = serde_json::json!({
@@ -811,7 +963,7 @@ impl Render for Palette {
             .bordered(false)
             .large()
             .max_h(gpui::px(420.0))
-            .placeholder("Search or paste a link  > commands  # ids  @ agents");
+            .placeholder("Search or paste a link  > commands  ? keys  # ids  @ agents");
         let mut i = 0;
         while i < self.entries.len() {
             let group = self.entries[i].group;
@@ -905,7 +1057,7 @@ fn item(e: &Entry, cx: &App) -> CommandItem {
     let title = e.title.clone();
     let subtitle = e.subtitle.clone();
     let muted = cx.theme().muted_foreground;
-    let is_keys = e.group == Group::Commands && !subtitle.is_empty();
+    let is_keys = matches!(e.group, Group::Commands | Group::Keys) && !subtitle.is_empty();
     CommandItem::new().label(title.clone()).child(move |_, _| {
         let right = if is_keys {
             Kbd::label(subtitle.clone()).into_any_element()

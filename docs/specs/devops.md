@@ -6,7 +6,7 @@ The DevOps page reads your environments (such as integration and staging): their
 
 ## Views
 
-While the page is open, the sidebar shows a submenu under DevOps, styled like Board's: **Dashboards**, **Logs**, **AWS**, **Kubernetes**, **PagerDuty**. Each is a route (`{"type":"devops","target":"logs"}`), so the sidebar, the palette ("DevOps: Logs"), `Space w l` on the page, back and forward, and `app.navigate` all reach it. The page remembers the last view in `devops.view`; a route with no view reopens it.
+While the page is open, the sidebar shows a submenu under DevOps, styled like Board's: **Dashboards**, **Logs**, **AWS**, **Kubernetes**, **PagerDuty**. Each is a route (`{"type":"devops","target":"logs"}`), so the sidebar, the palette ("DevOps: Logs"), `Space m l` on the page, back and forward, and `app.navigate` all reach it. The page remembers the last view in `devops.view`; a route with no view reopens it.
 
 The **Logs** entry and `Ctrl+2` show DevOps's own Logs view, below. The top-level Logs page (`docs/specs/logs.md`) is a separate place; neither opens the other.
 
@@ -14,7 +14,7 @@ The **Logs** entry and `Ctrl+2` show DevOps's own Logs view, below. The top-leve
 
 **Regions.** An environment can list `regions`, each with a short `name` (such as `AU`), an AWS `region` and a kubeconfig `context`. The top bar then adds one button per region after the environments, saved in `devops.region` (falls back to the first). The engine treats each region as its own target named `<environment>/<region>`, such as `integration/US`, with that region and cluster in place of the environment's; profile, namespaces and log groups are shared. The status bar lights use the same names (`k8s:integration/US`). Settings → DevOps does not edit regions yet; edit `config.yaml`.
 
-**AWS sign-in.** `Ctrl+Shift+L` anywhere on the DevOps page (or `space w s`, or "DevOps: AWS sign-in" in the palette) signs in to the profile that failed, else the current environment's; the Sign in button shows the keys. When anything on the page failed because the SSO session is gone (an `aws sso login --profile X` hint, or an SSO token error from a cluster), a bar above the view says so with **Sign in**. It opens the temp tab with PowerShell 7 (`pwsh`) started in `devops.sign_in_dir` (your home folder when unset) and `aws sso login --profile X` typed but not run: press Enter. The profile is read from the hint (profile-name characters only), else the environment's. Leaving the tab closes it and fetches the page again. The terminal is a `terminal.open` with target `local`, which only the app window may open, type into, resize or close: the API, agents and chats are refused.
+**AWS sign-in.** `Ctrl+Shift+L` anywhere on the DevOps page (or `space m s`, or "DevOps: AWS sign-in" in the palette) signs in to the profile that failed, else the current environment's; the Sign in button shows the keys. When anything on the page failed because the SSO session is gone (an `aws sso login --profile X` hint, or an SSO token error from a cluster), a bar above the view says so with **Sign in**. It opens the temp tab with PowerShell 7 (`pwsh`) started in `devops.sign_in_dir` (your home folder when unset) and `aws sso login --profile X` typed but not run: press Enter. The profile is read from the hint (profile-name characters only), else the environment's. Leaving the tab closes it and fetches the page again. The terminal is a `terminal.open` with target `local`, which only the app window may open, type into, resize or close: the API, agents and chats are refused.
 
 **Keys.** Every DevOps key has a modifier, or is F5 or Esc, or works only outside a text box (`/`, `t`, the reading cursor), so typing in a filter is never taken. Buttons show their key.
 
@@ -27,7 +27,7 @@ The **Logs** entry and `Ctrl+2` show DevOps's own Logs view, below. The top-leve
 | `Ctrl+F` | Focus the view's text box: the Kubernetes filter, the log search, the dashboard name |
 | `F5` | Refresh the view (on Logs, run the search) |
 | `Esc` | Leave a text box (it keeps its text), else close the pod pane, or leave a trace; else the shell's Esc |
-| `t` | Focus the pod table (Kubernetes); also `space w t` |
+| `t` | Focus the pod table (Kubernetes); also `space m t` |
 | `j` / `k` (in the table) | Select the next / previous row; nothing opens |
 | `Enter` (in the table) | Open the pod, or open or shut the service, as a click does |
 | `l` / `h` (in the table) | Open / shut the selected row; `l` on a pod opens it |

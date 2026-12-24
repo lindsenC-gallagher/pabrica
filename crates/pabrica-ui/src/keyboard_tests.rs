@@ -9,6 +9,8 @@ use crate::keymap::{self, KeymapStyle};
 
 #[path = "keyboard_tests/keys_back.rs"]
 mod keys_back;
+#[path = "keyboard_tests/leader_menu.rs"]
+mod leader_menu;
 #[path = "keyboard_tests/merge.rs"]
 mod merge;
 
@@ -447,8 +449,8 @@ fn ctrl_k_moves_panes_on_the_board_and_row_info_has_its_own_keys() {
         assert!(dialog(cx), "Shift+I shows the row info");
         cx.update(|w, cx| w.close_dialog(cx));
         cx.update(|window, cx| window.focus(&board, cx));
-        cx.simulate_keystrokes("space w i");
-        assert!(dialog(cx), "Space w i shows the row info");
+        cx.simulate_keystrokes("space m i");
+        assert!(dialog(cx), "Space m i shows the row info");
         cx.update(|w, cx| w.close_dialog(cx));
         cx.update(|window, cx| window.focus(&board, cx));
         cx.simulate_keystrokes("shift-k");
@@ -735,7 +737,7 @@ fn brackets_step_the_feed_tabs_and_s_asks_how_long_to_snooze() {
             "2 picks 1 hour"
         );
         assert_eq!(feed.read_with(cx, |f, _| f.items.len()), before - 1);
-        // With the feed focused, the leader's `w` is the feed's menu, not the board's.
+        // With the feed focused, the leader's `m` is the feed's menu, not the board's.
         let list = cx.update(|_, cx| feed.focus_handle(cx));
         assert_eq!(
             focused(cx),
@@ -744,7 +746,7 @@ fn brackets_step_the_feed_tabs_and_s_asks_how_long_to_snooze() {
         );
         let first = |cx: &mut VisualTestContext| feed.read_with(cx, |f, _| f.items[0].id.clone());
         let gone = first(cx);
-        cx.simulate_keystrokes("space w");
+        cx.simulate_keystrokes("space m");
         assert_eq!(
             ws.read_with(cx, |w, _| w.leader.map(|l| l.0)),
             Some("Notifications")
@@ -753,7 +755,7 @@ fn brackets_step_the_feed_tabs_and_s_asks_how_long_to_snooze() {
         settle(cx);
         assert!(
             feed.read_with(cx, |f, _| f.items.iter().all(|n| n.id != gone)),
-            "space w x dismisses"
+            "space m x dismisses"
         );
     });
 }
@@ -2246,7 +2248,7 @@ fn the_timesheet_page_has_the_keys_and_vim_style_leaves_it_d_and_u() {
             1,
             "d marks the day, and is not the web tab's half page"
         );
-        cx.simulate_keystrokes("space w d space w d space w d");
+        cx.simulate_keystrokes("space m d space m d space m d");
         assert_eq!(days(cx), 0, "the leader menu has the same keys");
     });
 }

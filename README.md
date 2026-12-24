@@ -109,9 +109,12 @@ One right-side panel shows at a time: the detail pane, Ask Claude or notificatio
 | `Shift+H` / `Shift+L` | Focus the pane to the left / right: sidebar, page, right-side panel |
 | `Shift+J` / `Shift+K` | Focus the next / previous pane |
 | `Ctrl+F` / `Ctrl+B` | Forward / back |
-| `Space` | Open the leader menu in the bottom-right corner, then press a listed key |
+| `Space` | Open the leader menu in the bottom-right corner, then press a listed key. `Backspace` goes back |
+| `Space W` | The windows group: panes, side panels and tabs, the same on every page |
+| `Space M` | The keys of the page or panel you are on |
+| `Space K` | Find a key by what it does (`Ctrl+/` in the default style) |
 
-In vim style the sidebar collapses with `Space E`, and the board's hold toggle is `Space W H`.
+In vim style the sidebar collapses with `Space E`, and the board's hold toggle is `Space M H`.
 
 ## Links open inside pabrica
 

@@ -127,7 +127,7 @@ fn the_leader_menu_shows_its_title_and_every_entry() {
         for route in pages {
             ws.update_in(cx, |w, window, cx| w.go(route.clone(), window, cx));
             settle(cx);
-            for keys in ["space", "w"] {
+            for keys in ["space", "m", "backspace", "w"] {
                 cx.simulate_keystrokes(keys);
                 settle(cx);
                 if ws.read_with(cx, |w, _| w.leader.is_none()) {

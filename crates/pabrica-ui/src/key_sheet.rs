@@ -25,7 +25,7 @@ const CONTEXT: &str = "KeySheet";
 const LINE: f32 = 40.0;
 
 /// Each page's key contexts, as the sheet titles them.
-const PAGES: &[(&str, &[&str])] = &[
+pub const PAGES: &[(&str, &[&str])] = &[
     ("Board", &["Board", "BoardFilter"]),
     (
         "Todo",
@@ -45,7 +45,7 @@ const PAGES: &[(&str, &[&str])] = &[
 ];
 
 /// The web page's own keys, from its injected script (`webview::keys`), with the vim keys on.
-const WEB: &[(&str, &str)] = &[
+pub const WEB: &[(&str, &str)] = &[
     ("f", "Link hints: type the letters to click"),
     ("j / k", "Scroll"),
     ("g g / G", "Top / bottom"),
@@ -85,6 +85,27 @@ fn first_context(predicate: &str) -> &str {
 /// Lines for one page: each action once, with all its keys, in binding order.
 pub fn page_lines(contexts: &[&str], cx: &App) -> Vec<(String, String)> {
     let mut out: Vec<(String, String)> = Vec::new();
+    for (name, keys) in page_keys(contexts, cx) {
+        let help = humanize(name);
+        match out.iter_mut().find(|(h, _)| *h == help) {
+            Some((_, k)) => add_keys(k, &keys),
+            None => out.push((help, keys)),
+        }
+    }
+    out
+}
+
+/// `keys` after those in `all`, unless it is there.
+pub fn add_keys(all: &mut String, keys: &str) {
+    if !all.split(" / ").any(|k| k == keys) {
+        all.push_str(" / ");
+        all.push_str(keys);
+    }
+}
+
+/// Each binding of one page: the name of its action and its keys as people write them.
+pub fn page_keys(contexts: &[&str], cx: &App) -> Vec<(&'static str, String)> {
+    let mut out = Vec::new();
     let keymap = cx.key_bindings();
     let keymap = keymap.borrow();
     for b in keymap.bindings() {
@@ -99,16 +120,7 @@ pub fn page_lines(contexts: &[&str], cx: &App) -> Vec<(String, String)> {
         let keys: Vec<String> = (b.keystrokes().iter())
             .map(|k| display_keys(&k.unparse(OperatingSystem::Windows)))
             .collect();
-        let keys = keys.join(" ");
-        let help = humanize(name);
-        match out.iter_mut().find(|(h, _)| *h == help) {
-            Some((_, k)) if !k.split(" / ").any(|x| x == keys) => {
-                k.push_str(" / ");
-                k.push_str(&keys);
-            }
-            Some(_) => {}
-            None => out.push((help, keys)),
-        }
+        out.push((name, keys.join(" ")));
     }
     out
 }
@@ -155,10 +167,11 @@ pub fn open(window: &mut Window, cx: &mut App) -> gpui::Entity<KeySheet> {
     });
     let focus = view.read(cx).focus.clone();
     let shown = view.clone();
+    let find = (ActiveKeys::get(cx).label(&crate::keymap::SearchKeys)).unwrap_or_default();
     window.open_dialog(cx, move |dialog, window, _| {
         let view = shown.clone();
         dialog
-            .title("Keyboard shortcuts  (j k or Ctrl+D Ctrl+U scroll · } { jump · Esc closes)")
+            .title(format!("Keyboard shortcuts  ({find} finds a key · j k or Ctrl+D Ctrl+U scroll · }} {{ jump · Esc closes)"))
             .w(px(900.0))
             .child(
                 div()
@@ -254,18 +267,23 @@ impl Render for KeySheet {
             cols = cols.child(column(g, lines, self, cx));
         }
         if keys.vim() {
-            let lines = leader::ROOT
-                .iter()
-                .map(|e| {
-                    let label = if e.is_group() {
-                        format!("+{}", e.label())
-                    } else {
-                        e.label().to_owned()
-                    };
-                    (label, display_keys(&format!("space {}", e.key)))
-                })
-                .collect();
-            cols = cols.child(column("Leader", lines, self, cx));
+            let lines = |menu: &'static [leader::Entry], keys: &str| {
+                (menu.iter().filter(|e| !e.quiet))
+                    .map(|e| {
+                        let label = match e.is_group() {
+                            true => format!("+{}", e.label().to_lowercase()),
+                            false => e.label().to_owned(),
+                        };
+                        (label, display_keys(&format!("{keys} {}", e.key)))
+                    })
+                    .collect::<Vec<_>>()
+            };
+            let (root, windows) = (
+                lines(leader::ROOT, "space"),
+                lines(leader::WINDOWS, "space w"),
+            );
+            cols = cols.child(column("Leader", root, self, cx));
+            cols = cols.child(column("Leader: windows", windows, self, cx));
         }
         for (title, contexts) in PAGES {
             cols = cols.child(column(title, page_lines(contexts, cx), self, cx));

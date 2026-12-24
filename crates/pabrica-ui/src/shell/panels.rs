@@ -97,6 +97,21 @@ impl Workspace {
             window.close_dialog(cx);
             return;
         }
+        self.show_palette("", window, cx);
+    }
+
+    /// Search for a key by what it does; over another dialog, in its place.
+    pub(super) fn search_keys(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.palette.read(cx).has_focus(window, cx) {
+            return self.palette.update(cx, |p, cx| p.open("?", window, cx));
+        }
+        if window.has_active_dialog(cx) {
+            window.close_dialog(cx);
+        }
+        self.show_palette("?", window, cx);
+    }
+
+    fn show_palette(&mut self, query: &str, window: &mut Window, cx: &mut Context<Self>) {
         let palette = self.palette.clone();
         window.open_dialog(cx, move |dialog, _, _| {
             dialog
@@ -106,7 +121,26 @@ impl Workspace {
                 .p_0()
                 .child(palette.clone())
         });
-        self.palette.update(cx, |p, cx| p.open(window, cx));
+        self.palette.update(cx, |p, cx| p.open(query, window, cx));
+    }
+
+    /// Closes the panel at the right, whichever it is.
+    pub(super) fn close_side_panel(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.feed_open {
+            self.feed_open = false;
+        } else if self.chat_open {
+            self.chat_open = false;
+        } else if self.pr_beside(cx).is_some() {
+            return self.show_pr_pane(false, window, cx);
+        } else if self.detail.is_some() {
+            self.detail = None;
+        } else if self.right_focus(cx).is_some() {
+            return self.board.update(cx, |b, cx| b.close_detail(cx));
+        } else {
+            return;
+        }
+        self.focus_page(window, cx);
+        cx.notify();
     }
 
     pub(super) fn toggle_key_hints(&mut self, window: &mut Window, cx: &mut Context<Self>) {

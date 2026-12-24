@@ -858,7 +858,7 @@ impl DevopsPage {
         sso_profile(&texts, fallback)
     }
 
-    /// Ctrl+Shift+L or `space w s`: sign in to the profile that failed, else the environment's.
+    /// Ctrl+Shift+L or `space m s`: sign in to the profile that failed, else the environment's.
     fn sign_in(&mut self, cx: &mut Context<Self>) {
         let profile = self.sso_needed().or_else(|| {
             self.cfg

@@ -623,7 +623,7 @@ fn slide_in(
 /// `g`, or its place in the leader menu: vim style has `g g` for the first row.
 fn graveyard_key(cx: &gpui::App) -> impl IntoElement + use<> {
     let vim = crate::keymap::ActiveKeys::get(cx).vim();
-    crate::keymap::key_hint(if vim { "Space W G" } else { "G" })
+    crate::keymap::key_hint(if vim { "Space M G" } else { "G" })
 }
 
 /// The line above the first closed row; a click hides the graveyard again.

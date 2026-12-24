@@ -22,7 +22,7 @@ const BY_KEY: &[(&str, &str, &str)] = &[
     (
         "board/view.rs",
         "graveyard-heading",
-        "G, and Space W G in vim style",
+        "G, and Space M G in vim style",
     ),
     ("board/view.rs", "hold", "Shift+H"),
     ("board/view.rs", "pr-line", "o"),

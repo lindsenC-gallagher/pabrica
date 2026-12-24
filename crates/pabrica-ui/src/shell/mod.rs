@@ -273,6 +273,8 @@ impl Workspace {
         .detach();
         let board = cx.new(|cx| BoardView::new(engine.clone(), cx));
         let sidebar = cx.new(|cx| Sidebar::new(engine.clone(), cx));
+        crate::detail::files::bind(cx);
+        crate::lightbox::bind(cx);
         let palette = cx.new(|cx| Palette::new(engine.clone(), window, cx));
         let feed = cx.new(|cx| Feed::new(engine.clone(), window, cx));
         let toasts = {
@@ -681,10 +683,14 @@ impl Workspace {
 /// A leader entry as the menu shows it; groups start with `+`, as in which-key.
 fn leader_label(e: &leader::Entry, menu: &str) -> String {
     if e.is_group() {
-        format!("+{}", e.label())
+        group_label(e.label())
     } else {
         e.label_in(menu).to_owned()
     }
+}
+
+fn group_label(name: &str) -> String {
+    format!("+{}", name.to_lowercase())
 }
 
 /// The panes Ctrl+HJKL moves between (vim style), left to right.

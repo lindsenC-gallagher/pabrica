@@ -49,7 +49,7 @@ fn d_d_asks_before_it_closes_the_row_and_one_d_does_nothing() {
         cx.simulate_keystrokes("d escape");
         settle(cx);
         assert!(!asks(cx), "one d");
-        let ways: &[&str] = if vim { &["d d", "space w d"] } else { &["d d"] };
+        let ways: &[&str] = if vim { &["d d", "space m d"] } else { &["d d"] };
         for keys in ways {
             ws.update_in(cx, |w, window, cx| w.focus_page(window, cx));
             pick(ws, &before[0], cx);
@@ -66,28 +66,28 @@ fn d_d_asks_before_it_closes_the_row_and_one_d_does_nothing() {
 }
 
 #[test]
-fn space_w_moves_the_row_and_opens_the_new_row_form() {
+fn space_m_moves_the_row_and_opens_the_new_row_form() {
     on_board(|ws, cx, vim| {
         if !vim {
             return;
         }
         let before = open_rows(ws, cx);
         pick(ws, &before[0], cx);
-        cx.simulate_keystrokes("space w j");
+        cx.simulate_keystrokes("space m j");
         settle(cx);
         let down = open_rows(ws, cx);
-        assert_eq!(down[1], before[0], "Space w j moves it down");
-        cx.simulate_keystrokes("space w k");
+        assert_eq!(down[1], before[0], "Space m j moves it down");
+        cx.simulate_keystrokes("space m k");
         settle(cx);
-        assert_eq!(open_rows(ws, cx), before, "Space w k moves it back");
-        cx.simulate_keystrokes("space w n");
+        assert_eq!(open_rows(ws, cx), before, "Space m k moves it back");
+        cx.simulate_keystrokes("space m n");
         settle(cx);
-        assert!(asks(cx), "Space w n opens the form");
+        assert!(asks(cx), "Space m n opens the form");
     });
 }
 
 /// Vim style has `g g` and `G` for the first and last row, as every list does. The graveyard is
-/// `Space w g` there, and `g` in the default style.
+/// `Space m g` there, and `g` in the default style.
 #[test]
 fn g_g_and_shift_g_go_to_the_first_and_last_row_in_vim_style() {
     on_board(|ws, cx, vim| {
@@ -107,7 +107,7 @@ fn g_g_and_shift_g_go_to_the_first_and_last_row_in_vim_style() {
         if vim {
             assert_eq!(press("shift-g"), (row(last), false));
             assert_eq!(press("g g"), (row(0), false));
-            assert_eq!(press("space w g"), (row(0), true));
+            assert_eq!(press("space m g"), (row(0), true));
         } else {
             assert_eq!(press("g"), (row(1), true));
             assert_eq!(press("g"), (row(1), false));

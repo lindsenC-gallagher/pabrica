@@ -23,6 +23,8 @@ pub struct Entry {
     pub does: Do,
     /// The one page this entry belongs to; `None` shows it everywhere.
     only: Option<Page>,
+    /// It works, but the menu does not list it, as another entry shows the same.
+    pub quiet: bool,
 }
 
 impl Entry {
@@ -38,11 +40,11 @@ impl Entry {
         }
     }
 
-    /// Whether the menu shows and takes this entry on `page`. `w` stands for the page's own
-    /// menu, so a page without one hides it, as is any group with nothing for this page.
+    /// Whether the menu takes this entry on `page`. `m` stands for the page's own menu, so a
+    /// page without one hides it, as is any group with nothing for this page.
     pub fn shows_on(&self, page: Page) -> bool {
         match self.does {
-            Do::Group(_) if self.key == "w" => page_menu(page).is_some(),
+            Do::Group(_) if self.key == SCREEN => page_menu(page).is_some(),
             Do::Group(g) if !g.iter().any(|e| e.shows_on(page)) => false,
             _ => self.only.is_none_or(|p| p == page),
         }
@@ -63,13 +65,22 @@ impl Entry {
     }
 }
 
+/// The key of the menu for the page or panel that has the keys.
+pub const SCREEN: &str = "m";
+
 const fn run(key: &'static str, action: &'static str) -> Entry {
     Entry {
         key,
         label: None,
         does: Do::Run(action),
         only: None,
+        quiet: false,
     }
+}
+
+/// `e`, which works but is not listed.
+const fn quiet(e: Entry) -> Entry {
+    Entry { quiet: true, ..e }
 }
 
 const fn named(key: &'static str, label: &'static str, action: &'static str) -> Entry {
@@ -78,6 +89,7 @@ const fn named(key: &'static str, label: &'static str, action: &'static str) -> 
         label: Some(label),
         does: Do::Run(action),
         only: None,
+        quiet: false,
     }
 }
 
@@ -95,23 +107,21 @@ const fn group(key: &'static str, label: &'static str, entries: &'static [Entry]
         label: Some(label),
         does: Do::Group(entries),
         only: None,
+        quiet: false,
     }
 }
 
 /// A menu row's height, and how wide a column is at least and at most, at the normal text size.
 pub const ROW_H: f32 = 26.0;
-const COL_W: (f32, f32) = (216.0, 300.0);
+const COL_W: (f32, f32) = (216.0, 320.0);
 
-/// How many columns the menu needs so its `own` entries and the `page`'s fit in `w` x `h`, and how
-/// wide each is.
-pub fn columns(own: usize, page: usize, w: f32, h: f32) -> (usize, f32) {
-    let most = ((w / (COL_W.0 + 8.0)) as usize).max(2);
-    let tall = |cols: usize| {
-        let rows = own.div_ceil(cols) + page.div_ceil(cols) + usize::from(page > 0);
-        rows as f32 * (ROW_H + 2.0)
-    };
-    let cols = (2..most).find(|c| tall(*c) <= h).unwrap_or(most);
-    (cols, (w / cols as f32 - 8.0).clamp(COL_W.0, COL_W.1))
+/// How many columns `count` entries need to fit in `w` x `h`, one if they can, and how wide each is.
+pub fn columns(count: usize, w: f32, h: f32) -> (usize, f32) {
+    let most = ((w / (COL_W.0 + 8.0)) as usize).max(1);
+    let tall = |cols: usize| count.div_ceil(cols) as f32 * (ROW_H + 2.0);
+    let cols = (1..most).find(|c| tall(*c) <= h).unwrap_or(most);
+    let widest = if cols == 1 { COL_W.1 } else { 248.0 };
+    (cols, (w / cols as f32 - 8.0).clamp(COL_W.0, widest))
 }
 
 /// The menu Space opens.
@@ -119,7 +129,7 @@ pub static ROOT: &[Entry] = &[
     run("/", "pabrica::OpenPalette"),
     run("a", "pabrica::AskClaude"),
     run("c", "pabrica::NewChat"),
-    run("v", "pabrica::TogglePrPane"),
+    named("k", "Find a key", "pabrica::SearchKeys"),
     run("b", "pabrica::ShowBoard"),
     run("t", "pabrica::ShowTodo"),
     run("h", "pabrica::ShowHistory"),
@@ -130,25 +140,51 @@ pub static ROOT: &[Entry] = &[
     run("g", "pabrica::ShowPrs"),
     run("s", "pabrica::ShowSettings"),
     group("n", "Notifications", FEED),
-    run("q", "pabrica::ToggleQueue"),
-    run("e", "pabrica::ToggleSidebar"),
-    run("p", "pabrica::TogglePinDetail"),
-    run("P", "pabrica::ToggleModalDetail"),
+    named("q", "Pause or resume agents", "pabrica::ToggleQueue"),
+    named("e", "Show or hide the sidebar", "pabrica::ToggleSidebar"),
     run("?", "pabrica::ToggleKeyHints"),
     run("[", "pabrica::GoBack"),
-    run("]", "pabrica::GoForward"),
-    run("0", "pabrica::FocusSidebar"),
+    named("]", "Forward", "pabrica::GoForward"),
     run("Q", "pabrica::Quit"),
-    run("i", "pabrica::FocusWebPage"),
+    named("i", "Keys to the web page", "pabrica::FocusWebPage"),
     run("u", "pabrica::UndoDelete"),
-    run("U", "pabrica::ShowUnsaved"),
-    // As NvChad closes a buffer; `b` is the board.
-    run("x", "pabrica::CloseAppTab"),
+    named("U", "Unsaved text", "pabrica::ShowUnsaved"),
+    // These are in `+windows`, and keep the short way too.
+    quiet(run("p", "pabrica::TogglePinDetail")),
+    quiet(run("P", "pabrica::ToggleModalDetail")),
+    quiet(run("v", "pabrica::TogglePrPane")),
+    quiet(run("x", "pabrica::CloseAppTab")),
+    quiet(run("0", "pabrica::FocusSidebar")),
     on(Page::Board, named("N", "New row", "board::NewRow")),
     group("r", "Recent", RECENT),
     group("f", "Filter by", FILTER),
-    group("w", "Board", BOARD),
+    group("w", "Windows", WINDOWS),
+    group(SCREEN, "This screen", BOARD),
     group("z", "Zoom", ZOOM),
+];
+
+/// Panes, side panels and tabs: the same on every page. The keys are those of LazyVim's windows.
+pub static WINDOWS: &[Entry] = &[
+    named("h", "Go to the left pane", "pabrica::FocusPaneLeft"),
+    named("l", "Go to the right pane", "pabrica::FocusPaneRight"),
+    named("w", "Go to the next pane", "pabrica::FocusPaneNext"),
+    named("q", "Close the side panel", "pabrica::CloseSidePanel"),
+    quiet(run("d", "pabrica::CloseSidePanel")),
+    named(
+        "p",
+        "Pin or float the side panel",
+        "pabrica::TogglePinDetail",
+    ),
+    named("m", "Big view, or back", "pabrica::ToggleModalDetail"),
+    named(">", "Wider", "pabrica::WidenPanel"),
+    named("<", "Narrower", "pabrica::NarrowPanel"),
+    named("e", "Show or hide the sidebar", "pabrica::ToggleSidebar"),
+    named("v", "PR pane beside a web tab", "pabrica::TogglePrPane"),
+    named("]", "Next tab", "pabrica::NextAppTab"),
+    named("[", "Previous tab", "pabrica::PrevAppTab"),
+    named("L", "Move the tab right", "pabrica::MoveAppTabRight"),
+    named("H", "Move the tab left", "pabrica::MoveAppTabLeft"),
+    named("x", "Close the tab", "pabrica::CloseAppTab"),
 ];
 
 /// One key per sidebar notification button.
@@ -260,7 +296,7 @@ static TIMESHEET: &[Entry] = &[
     named("0", "This week", "timesheet::ThisWeek"),
 ];
 
-/// DevOps views, so the palette lists each as "DevOps: Logs" and `space w l` opens it.
+/// DevOps views, so the palette lists each as "DevOps: Logs" and `space m l` opens it.
 static DEVOPS: &[Entry] = &[
     named("d", "Dashboards", "devops::ShowDashboards"),
     named("l", "Logs", "devops::ShowLogs"),
@@ -324,7 +360,7 @@ const fn by(page: Page, key: &'static str, label: &'static str, action: &'static
     on(page, named(key, label, action))
 }
 
-/// The page whose action `name` is, from its `w` menu or its `Space f` entries.
+/// The page whose action `name` is, from its `m` menu or its `Space f` entries.
 pub fn home(name: &str) -> Option<Page> {
     page_menus()
         .find(|(_, _, entries)| entries.iter().any(|e| e.action() == Some(name)))
@@ -359,7 +395,7 @@ impl Entry {
     }
 }
 
-/// The page's own menu, which `w` opens and the root menu lists below its own entries.
+/// The page's own menu, which `m` opens.
 pub fn page_menu(page: pabrica_core::Page) -> Option<(&'static str, &'static [Entry])> {
     use pabrica_core::Page;
     match page {
@@ -372,7 +408,7 @@ pub fn page_menu(page: pabrica_core::Page) -> Option<(&'static str, &'static [En
     }
 }
 
-/// A side panel with the keys: its own menu takes `w` before the page's.
+/// A side panel with the keys: its own menu takes `m` before the page's.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Panel {
     Feed,
@@ -380,7 +416,7 @@ pub enum Panel {
     Chat,
 }
 
-/// The `w` menu of a focused side panel.
+/// The `m` menu of a focused side panel.
 pub fn panel_menu(panel: Panel) -> (&'static str, &'static [Entry]) {
     match panel {
         Panel::Feed => ("Notifications", FEED_KEYS),
@@ -389,8 +425,8 @@ pub fn panel_menu(panel: Panel) -> (&'static str, &'static [Entry]) {
     }
 }
 
-/// The `w` menu: the focused panel's, else the page's.
-pub fn w_menu(panel: Option<Panel>, page: Page) -> Option<(&'static str, &'static [Entry])> {
+/// The `m` menu: the focused panel's, else the page's.
+pub fn screen_menu(panel: Option<Panel>, page: Page) -> Option<(&'static str, &'static [Entry])> {
     panel.map(panel_menu).or_else(|| page_menu(page))
 }
 
@@ -444,10 +480,12 @@ static ZOOM: &[Entry] = &[
 ];
 
 /// The leader keys that run `action`, e.g. `space r 1`; `None` when the menu lacks it.
+/// `+windows` does not count: it repeats keys that also work directly, such as Ctrl+Tab.
 pub fn path(action: &str) -> Option<String> {
     fn find(menu: &'static [Entry], action: &str) -> Option<String> {
         menu.iter().find_map(|e| match e.does {
             Do::Run(n) if n == action => Some(e.key.to_owned()),
+            Do::Group(g) if std::ptr::eq(g, WINDOWS) => None,
             Do::Group(g) => find(g, action).map(|rest| format!("{} {rest}", e.key)),
             Do::Run(_) => None,
         })
@@ -591,7 +629,8 @@ mod tests {
             .filter(|n| n.starts_with("pabrica::"))
         {
             assert!(
-                SHORTCUTS.iter().any(|s| (s.action)().name() == n),
+                (SHORTCUTS.iter().chain(crate::keymap::VIM_SHORTCUTS))
+                    .any(|s| (s.action)().name() == n),
                 "{n} has no shortcut"
             );
         }
@@ -599,17 +638,17 @@ mod tests {
     }
 
     #[test]
-    fn w_takes_the_focused_panel_s_menu_before_the_page_s() {
-        assert_eq!(w_menu(None, Page::Board).map(|m| m.0), Some("Board"));
+    fn m_takes_the_focused_panel_s_menu_before_the_page_s() {
+        assert_eq!(screen_menu(None, Page::Board).map(|m| m.0), Some("Board"));
         assert_eq!(
-            w_menu(Some(Panel::Feed), Page::Board).map(|m| m.0),
+            screen_menu(Some(Panel::Feed), Page::Board).map(|m| m.0),
             Some("Notifications")
         );
         assert_eq!(
-            w_menu(Some(Panel::Chat), Page::Settings).map(|m| m.0),
+            screen_menu(Some(Panel::Chat), Page::Settings).map(|m| m.0),
             Some("Ask Claude")
         );
-        assert_eq!(w_menu(None, Page::Settings), None);
+        assert_eq!(screen_menu(None, Page::Settings), None);
         for p in [Panel::Feed, Panel::Detail, Panel::Chat] {
             for e in panel_menu(p).1 {
                 let name = e.action().unwrap_or_default();
@@ -640,8 +679,9 @@ mod tests {
     fn board_keys_show_and_work_only_on_the_board() {
         assert_eq!(step(ROOT, "N", Page::Board), Step::Run("board::NewRow"));
         assert_eq!(step(ROOT, "N", Page::Todo), Step::Close);
-        let w = ROOT.iter().find(|e| e.key == "w").unwrap();
-        assert!(w.shows_on(Page::Todo) && !w.shows_on(Page::Settings));
+        let of = |k: &str| ROOT.iter().find(|e| e.key == k).unwrap();
+        assert!(of("m").shows_on(Page::Todo) && !of("m").shows_on(Page::Settings));
+        assert!(Page::ALL.into_iter().all(|p| of("w").shows_on(p)));
     }
 
     #[test]
@@ -674,6 +714,13 @@ mod tests {
             }
             assert_eq!(last, Step::Run(m.action), "{}", m.leader);
         }
+    }
+
+    #[test]
+    fn a_short_menu_is_one_column_and_a_long_one_takes_more() {
+        assert_eq!(columns(16, 1800., 900.).0, 1);
+        assert_eq!(columns(30, 1000., 460.).0, 2);
+        assert!(columns(30, 1000., 460.).1 <= COL_W.1);
     }
 
     #[test]

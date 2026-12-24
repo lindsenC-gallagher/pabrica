@@ -25,7 +25,7 @@ use crate::sidebar::{self};
 use super::*;
 
 /// What is around the leader menu's entries, from the window's top to its bottom.
-const LEADER_ROUND: f32 = 104.0;
+const LEADER_ROUND: f32 = 132.0;
 
 impl Workspace {
     pub(super) fn show(&mut self, route: Route, window: &mut Window, cx: &mut Context<Self>) {
@@ -275,7 +275,11 @@ impl Workspace {
         } else if is(&ToggleModalDetail) {
             panel::toggle_modal(window, cx);
         } else if is(&TogglePinDetail) {
-            panel::toggle_pin(Side::Detail, window, cx);
+            // The feed has a pin of its own.
+            match self.feed_open {
+                true => panel::toggle_feed_pin(window, cx),
+                false => panel::toggle_pin(Side::Detail, window, cx),
+            }
         } else if is(&keymap::TogglePinFeed) {
             panel::toggle_feed_pin(window, cx);
             // With the feed closed the change would show nowhere.
@@ -297,6 +301,10 @@ impl Workspace {
             crate::zoom::step(step, window, cx);
         } else if is(&OpenPalette) {
             self.open_palette(window, cx);
+        } else if is(&keymap::SearchKeys) {
+            self.search_keys(window, cx);
+        } else if is(&keymap::CloseSidePanel) {
+            self.close_side_panel(window, cx);
         } else if is(&keymap::TogglePrPane) {
             self.toggle_pr_pane(window, cx);
         } else if is(&keymap::ToggleWebKeys) {
@@ -418,10 +426,16 @@ impl Workspace {
         let Some(key) = leader::typed(ks) else {
             return false;
         };
-        // `w` opens the focused panel's menu, else the page's.
-        let page = leader::w_menu(self.focused_panel(window, cx), self.page)
-            .filter(|_| std::ptr::eq(menu, leader::ROOT) && key == "w");
-        let step = match page {
+        let root = std::ptr::eq(menu, leader::ROOT);
+        if key == "backspace" {
+            self.leader = (!root).then_some(("Leader", leader::ROOT));
+            cx.notify();
+            return true;
+        }
+        // `m` opens the focused panel's menu, else the page's.
+        let screen = leader::screen_menu(self.focused_panel(window, cx), self.page)
+            .filter(|_| root && key == leader::SCREEN);
+        let step = match screen {
             Some((title, entries)) => Step::Open(title, entries),
             None => leader::step(menu, &key, self.page),
         };
@@ -451,69 +465,71 @@ impl Workspace {
     ) -> Option<gpui::AnyElement> {
         let (title, menu) = self.leader?;
         let theme = cx.theme();
-        let page = leader::w_menu(self.focused_panel(window, cx), self.page)
-            .filter(|_| std::ptr::eq(menu, leader::ROOT));
-        // The root lists this page's keys too, under `w`.
-        let page_items = page.map(|(name, entries)| (name, entries.iter().map(move |e| (e, true))));
-        let rows: Vec<_> = menu
-            .iter()
-            .filter(|e| !(page.is_some() && e.key == "w") && e.shows_on(self.page))
-            .map(|e| (e, false))
-            .chain(page_items.into_iter().flat_map(|(_, it)| it))
+        let root = std::ptr::eq(menu, leader::ROOT);
+        let mut rows: Vec<(&str, String, bool)> = (menu.iter())
+            .filter(|e| e.shows_on(self.page) && !e.quiet && !(root && e.key == leader::SCREEN))
+            .map(|e| (e.key, leader_label(e, title), e.is_group()))
             .collect();
-        let of_page = rows.iter().filter(|r| r.1).count();
+        if root {
+            // This screen first, then the other groups.
+            rows.sort_by_key(|r| !r.2);
+            let screen = leader::screen_menu(self.focused_panel(window, cx), self.page);
+            rows.splice(
+                0..0,
+                screen.map(|(name, _)| (leader::SCREEN, group_label(name), true)),
+            );
+        }
         let scale = panel::text_scale(cx);
         let room = (window.viewport_size() - gpui::size(px(80.0), px(LEADER_ROUND)))
             .map(|p| f32::from(p) / scale);
-        let (cols, col_w) = leader::columns(rows.len() - of_page, of_page, room.width, room.height);
-        let mut items = h_flex()
-            .flex_wrap()
-            .gap_x_2()
-            .gap_y_0p5()
-            .w(gpui::rems(cols as f32 * (col_w + 8.0) / 16.0));
-        let last = rows.len();
-        let mut in_page = false;
-        for (i, (e, of_page)) in rows.into_iter().enumerate() {
-            if of_page && !in_page {
-                in_page = true;
-                let name = page.map_or("", |p| p.0);
-                items = items.child(
+        let (cols, col_w) = leader::columns(rows.len(), room.width, room.height);
+        let (tall, last) = (rows.len().div_ceil(cols).max(1), rows.len());
+        let line = |i: usize, (key, label, group): (&'static str, String, bool)| {
+            h_flex()
+                .when(i + 1 == last, |d| d.debug_selector(|| "leader-last".into()))
+                .h(gpui::rems((leader::ROW_H + 2.0) / 16.0))
+                .gap_2()
+                .text_sm()
+                .child(
+                    h_flex()
+                        .flex_none()
+                        .w(gpui::rems(1.75))
+                        .justify_end()
+                        .child(Kbd::label(display_keys(key))),
+                )
+                .child(div().text_color(theme.muted_foreground).child("→"))
+                .child(
                     div()
-                        .w_full()
-                        .pt_1()
-                        .text_xs()
-                        .text_color(theme.muted_foreground)
-                        .child(format!("{name}: press w, then")),
-                );
-            }
-            items = items.child(
-                h_flex()
-                    .when(i + 1 == last, |d| d.debug_selector(|| "leader-last".into()))
-                    .w(gpui::rems(col_w / 16.0))
-                    .h(gpui::rems(leader::ROW_H / 16.0))
-                    .gap_2()
-                    .text_sm()
-                    .child(Kbd::label(display_keys(e.key)))
-                    .child(
-                        div()
-                            .truncate()
-                            .when(e.is_group(), |d| d.text_color(theme.primary))
-                            .child(leader_label(e, title)),
-                    ),
-            );
+                        .truncate()
+                        .when(group, |d| d.text_color(theme.primary))
+                        .child(label),
+                )
+        };
+        let mut items = h_flex().items_start().gap_x_2();
+        let mut lines = rows.into_iter().enumerate().peekable();
+        while lines.peek().is_some() {
+            let col = lines.by_ref().take(tall).map(|(i, r)| line(i, r));
+            items = items.child(v_flex().w(gpui::rems(col_w / 16.0)).children(col));
         }
+        // Where you are, as which-key says it: Space » +windows.
         let head = h_flex()
             .debug_selector(|| "leader-title".into())
-            .justify_between()
-            .child(div().font_weight(gpui::FontWeight::SEMIBOLD).child(title))
-            .child(
-                h_flex()
-                    .gap_1()
-                    .text_xs()
-                    .text_color(theme.muted_foreground)
-                    .child(Kbd::label("Esc"))
-                    .child("close"),
-            );
+            .justify_center()
+            .gap_1()
+            .text_sm()
+            .font_weight(gpui::FontWeight::SEMIBOLD)
+            .child("Space")
+            .children((!root).then(|| format!("» {}", group_label(title))));
+        let hint = |key: &'static str, does: &'static str| {
+            h_flex().gap_1().child(Kbd::label(key)).child(does)
+        };
+        let foot = h_flex()
+            .justify_center()
+            .gap_3()
+            .text_xs()
+            .text_color(theme.muted_foreground)
+            .child(hint("Esc", "close"))
+            .children((!root).then(|| hint("⌫", "back")));
         Some(
             v_flex()
                 .p_3()
@@ -531,6 +547,7 @@ impl Workspace {
                         .overflow_y_scroll()
                         .child(items),
                 )
+                .child(foot)
                 .into_any_element(),
         )
     }
@@ -621,8 +638,8 @@ impl Workspace {
                 "t task",
                 "c close",
                 "dd close row",
-                "Space w k/j rank",
-                "Space w t shell",
+                "Space m k/j rank",
+                "Space m t shell",
             ],
             _ => &[
                 "hjkl move",
@@ -636,7 +653,7 @@ impl Workspace {
         }
     }
 
-    /// The side panel that has the keys, if any; its menu takes the leader's `w`.
+    /// The side panel that has the keys, if any; its menu takes the leader's `m`.
     pub(super) fn focused_panel(&self, window: &Window, cx: &gpui::App) -> Option<leader::Panel> {
         self.right_focus(cx)
             .filter(|f| f.contains_focused(window, cx))
