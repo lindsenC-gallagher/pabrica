@@ -1802,6 +1802,12 @@ impl DetailPane {
             self.status = Some("Decisions wait here. Approve or reject them to close it.".into());
             return cx.notify();
         }
+        let task = self.task.as_ref().map(|t| &t.view.task);
+        if task.is_some_and(crate::board::nav::closing_approves) {
+            self.status =
+                Some("Closing this approves it. Use the Approve button to do that.".into());
+            return cx.notify();
+        }
         let closed = pabrica_core::TaskStatus::Closed;
         let asked =
             (self.task.as_ref()).and_then(|t| crate::board::nav::closes_mine(&t.view, closed));

@@ -1132,10 +1132,8 @@ impl BoardView {
         let Some(id) = self.selected_task() else {
             return;
         };
-        // Its decisions show in the pane only, and closing it accepts them.
-        let signoff =
-            |t: &pabrica_core::Task| t.kind == pabrica_core::TaskKind::Signoff && t.is_open();
-        if self.task_view(&id).is_some_and(|(_, t)| signoff(&t.task)) {
+        // What I approve and the button for it show in the pane only.
+        if (self.task_view(&id)).is_some_and(|(_, t)| nav::closing_approves(&t.task)) {
             return self.open_selected_focused(window, cx);
         }
         let ends_row = self
@@ -1274,7 +1272,7 @@ impl BoardView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Some((_, t)) = self.task_view(&id) else {
+        let Some((row, t)) = self.task_view(&id) else {
             return;
         };
         let from = Column::of(t);
@@ -1302,7 +1300,7 @@ impl BoardView {
                 ),
                 format!("Move it to {} and stop the agent?", col.label()),
             )
-        } else if let Some(left) = nav::pr_left_alone(t.task.kind, to) {
+        } else if let Some(left) = nav::pr_left_alone(t.task.kind, to, nav::marks_ready_next(row)) {
             (
                 format!("Close {} without its button?", t.task.kind.label()),
                 left.to_owned(),

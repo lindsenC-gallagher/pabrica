@@ -569,3 +569,80 @@ fn enter_replies_to_the_review_thread_at_the_cursor() {
         }
     });
 }
+
+/// Every letter on each kind of task that waits for my word. Left out are `a` and `b` in the pane,
+/// which are on the buttons that name the act.
+#[test]
+fn no_plain_letter_approves_merges_posts_or_marks_ready() {
+    use pabrica_core::{AgentId, BlockReason};
+    let kinds = [
+        (TaskKind::HumanReview, Some(BlockReason::HumanReview), true),
+        (TaskKind::Signoff, Some(BlockReason::HumanReview), true),
+        (TaskKind::Plan, Some(BlockReason::PlanReview), true),
+        (
+            TaskKind::TriageComment,
+            Some(BlockReason::ReplyDraft),
+            false,
+        ),
+        (TaskKind::FillTfs, Some(BlockReason::WorkItemDraft), false),
+        (TaskKind::Merge, None, false),
+        (TaskKind::MarkReady, None, false),
+    ];
+    big_stack(move || {
+        for style in STYLES {
+            for (kind, block, closing_is_a_yes) in &kinds {
+                // A Signoff with nothing left to decide.
+                let (mut state, id) = signoff(0);
+                let t = state.tasks.iter_mut().find(|t| t.id == id).unwrap();
+                (t.kind, t.block, t.assignee) = (*kind, block.clone(), Some(AgentId::me()));
+                t.status = match block {
+                    Some(_) => TaskStatus::Blocked,
+                    None => TaskStatus::Waiting,
+                };
+                let row = t.row_id.clone();
+                let pr = state.rows.iter().find_map(|r| r.pr.clone());
+                state.rows.iter_mut().find(|r| r.id == row).unwrap().pr = pr;
+                let (engine, seen) = tapped(state);
+                let mut app = gpui::TestAppContext::single();
+                let (ws, cx) = open_on(&mut app, engine);
+                cx.update(|_, cx| keymap::apply(&Default::default(), style, cx));
+                let mut never = vec!["pr.merge", "pr.mark_ready", "plan.approve", "task.triage"];
+                never.extend(["pr.reply", "task.reply", "decision.review"]);
+                if *closing_is_a_yes {
+                    never.push("task.close");
+                }
+                // Last the keys that change the task, so the others meet it as it was.
+                let last = ['a', 's', 'c'];
+                let letters = ('a'..='z').filter(|k| !last.contains(k)).chain(last);
+                let letters: Vec<char> = letters.collect();
+                for in_pane in [false, true] {
+                    for key in &letters {
+                        let named = in_pane && ['a', 'b'].contains(key);
+                        // Closing one of the others is no yes, and the pane still needs it open.
+                        if named || (*key == 'c' && !in_pane && !closing_is_a_yes) {
+                            continue;
+                        }
+                        ws.update_in(cx, |w, window, cx| w.go(Route::Board, window, cx));
+                        if in_pane {
+                            open_detail(&ws, EntityRef::Task(id.clone()), cx);
+                        } else {
+                            let board = ws.read_with(cx, |w, _| w.board.clone());
+                            board.update_in(cx, |b, window, cx| {
+                                b.select(Sel::Task(id.clone()), cx);
+                                window.focus(&b.focus_handle(cx), cx);
+                            });
+                        }
+                        cx.simulate_keystrokes(&key.to_string());
+                        press("escape", cx);
+                        for m in &never {
+                            let n = sent(&seen, m);
+                            assert_eq!(n, 0, "{key} sent {m} on {kind:?}, {in_pane}, {style:?}");
+                        }
+                    }
+                }
+                let closed = sent(&seen, "task.close") > 0;
+                assert_eq!(closed, !closing_is_a_yes, "{kind:?}: the keys get there");
+            }
+        }
+    });
+}

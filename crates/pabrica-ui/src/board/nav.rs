@@ -602,16 +602,37 @@ pub fn closes_mine(t: &TaskView, to: pabrica_core::TaskStatus) -> Option<(String
     (mine(t) && ends && t.task.status != to).then(|| (title, again.to_owned()))
 }
 
+/// Closing the task as done is my approval, so `c` leaves it to the button that says so.
+pub fn closing_approves(t: &pabrica_core::Task) -> bool {
+    use pabrica_core::{BlockReason, TaskKind::*};
+    let approves = match t.kind {
+        HumanReview | Signoff => true,
+        Plan => t.block == Some(BlockReason::PlanReview),
+        _ => false,
+    };
+    approves && t.is_open()
+}
+
+/// The row has an open Mark ready step, which runs once my review is closed.
+pub fn marks_ready_next(row: &RowView) -> bool {
+    let step = |t: &TaskView| t.task.kind == pabrica_core::TaskKind::MarkReady && t.task.is_open();
+    row.row.pr.is_some() && row.tasks.iter().any(step)
+}
+
 /// What a drop on Closed skips for a task that has its own button, said before it happens.
 pub fn pr_left_alone(
     kind: pabrica_core::TaskKind,
     to: pabrica_core::TaskStatus,
+    marks_ready_next: bool,
 ) -> Option<&'static str> {
     use pabrica_core::TaskKind::*;
     if to != pabrica_core::TaskStatus::Closed {
         return None;
     }
     match kind {
+        HumanReview | Signoff if marks_ready_next => Some(
+            "The next step of this row marks the PR ready for review, and it runs as soon as this is closed.",
+        ),
         HumanReview => Some("This closes the task only. The PR is not marked ready for review."),
         Signoff => Some("This closes the task only. Nothing is signed off on the PR."),
         Merge => Some("This closes the task only. The PR is not merged."),
@@ -717,15 +738,18 @@ mod tests {
         use pabrica_core::{TaskKind, TaskStatus};
         for kind in [TaskKind::HumanReview, TaskKind::Signoff, TaskKind::Merge] {
             assert!(
-                pr_left_alone(kind, TaskStatus::Closed).is_some(),
+                pr_left_alone(kind, TaskStatus::Closed, false).is_some(),
                 "{kind:?}"
             );
             assert!(
-                pr_left_alone(kind, TaskStatus::Waiting).is_none(),
+                pr_left_alone(kind, TaskStatus::Waiting, true).is_none(),
                 "{kind:?}"
             );
+            let next = pr_left_alone(kind, TaskStatus::Closed, true).unwrap();
+            let marks = kind != TaskKind::Merge;
+            assert_eq!(next.contains("marks the PR ready"), marks, "{kind:?}");
         }
-        assert!(pr_left_alone(TaskKind::Develop, TaskStatus::Closed).is_none());
+        assert!(pr_left_alone(TaskKind::Develop, TaskStatus::Closed, true).is_none());
     }
 
     #[test]
