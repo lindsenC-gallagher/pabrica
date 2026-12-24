@@ -684,6 +684,23 @@ impl WebPane {
         }
     }
 
+    /// The key of the keys button, on any web tab that has the button.
+    pub fn toggle_keys_menu(&mut self, cx: &mut Context<Self>) {
+        if self.inbox.is_some() || !self.keys.enabled || super::host_of(&self.url).is_none() {
+            return;
+        }
+        let open = !self.menu_open.get();
+        self.set_menu_open(open);
+        if !open {
+            self.focus_page();
+        }
+        cx.notify();
+    }
+
+    pub fn keys_menu_open(&self) -> bool {
+        self.menu_open.get()
+    }
+
     /// The vim-style keys for this site, like an extension's icon: a menu to turn them on or off
     /// here, key by key; hidden when they are off everywhere.
     fn keys_button(&self, cx: &Context<Self>) -> Option<impl IntoElement> {
@@ -693,10 +710,11 @@ impl WebPane {
         }
         let on = super::keys::site_on(&self.keys, &host);
         let tip = if on {
-            "Vim keys work on this site (Ctrl+\\ Ctrl+N back to pabrica). Click for this site's keys."
+            "Vim keys work on this site (Ctrl+\\ Ctrl+N back to pabrica). The keys of this site"
         } else {
-            "Vim keys are off on this site. Click to turn them on."
+            "Vim keys are off on this site. Turn them on"
         };
+        let tip = self.tip_with_keys("pabrica::ToggleWebKeys", tip, cx);
         let pane = cx.entity().downgrade();
         let icon = if on {
             gpui_kit_assets::IconName::Keyboard
@@ -713,6 +731,7 @@ impl WebPane {
         // Boxes in a popover, as a menu would shut on the first tick.
         Some(
             Popover::new("web-keys-popover")
+                .open(self.menu_open.get())
                 .trigger(trigger)
                 .content(move |_, _, cx| {
                     // Read on every draw, so a tick shows as soon as it is saved.
@@ -720,7 +739,8 @@ impl WebPane {
                     let on = super::keys::site_on(&keys, &host);
                     let active = super::keys::active_keys(&keys, &host);
                     let h = host.clone();
-                    let mut list = v_flex().gap_1p5().text_sm().child(
+                    let list = v_flex().debug_selector(|| "web-keys-menu".into());
+                    let mut list = list.gap_1p5().text_sm().child(
                         Checkbox::new("web-keys-site")
                             .label(format!("Keys on {host}"))
                             .checked(on)
@@ -739,10 +759,28 @@ impl WebPane {
                     }
                     list
                 })
-                .on_open_change(move |open, _, cx| {
-                    let _ = pane.update(cx, |p, _| p.set_menu_open(*open));
+                .on_open_change(move |open, window, cx| {
+                    // A click outside gives the keys to what it hit, Esc to the page.
+                    let to_page = !*open && window.last_input_was_keyboard();
+                    let _ = pane.update(cx, |p, cx| {
+                        p.set_menu_open(*open);
+                        if to_page {
+                            p.focus_page();
+                        }
+                        cx.notify();
+                    });
                 }),
         )
+    }
+
+    /// `text` with the keys of the app action `name`, here and in the page.
+    fn tip_with_keys(&self, name: &str, text: &str, cx: &gpui::App) -> String {
+        let keys = ActiveKeys::get(cx);
+        let here = crate::keymap::SHORTCUTS
+            .iter()
+            .find(|s| (s.action)().name() == name)
+            .and_then(|s| keys.label((s.action)().as_ref()));
+        app_tip(text, here, super::keys::app_key_label(&keys, name))
     }
 
     /// A button for one of the app's own actions, with the keys that work here and in the page.
@@ -754,12 +792,7 @@ impl WebPane {
         icon: impl Into<gpui_component::Icon>,
         cx: &Context<Self>,
     ) -> Button {
-        let keys = ActiveKeys::get(cx);
-        let here = crate::keymap::SHORTCUTS
-            .iter()
-            .find(|s| (s.action)().name() == name)
-            .and_then(|s| keys.label((s.action)().as_ref()));
-        let tip = app_tip(text, here, super::keys::app_key_label(&keys, name));
+        let tip = self.tip_with_keys(name, text, cx);
         Button::new(id)
             .debug_selector(move || id.into())
             .icon(icon)
@@ -885,6 +918,7 @@ impl WebPane {
             )
             .child(
                 div()
+                    .debug_selector(|| "web-address".into())
                     .flex_1()
                     .min_w_0()
                     // The box lets Esc through: restore the URL and give the keys back.

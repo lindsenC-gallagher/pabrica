@@ -232,6 +232,7 @@ impl Workspace {
         if in_page
             && !taken
             && let Some(p) = self.shown_web(cx)
+            && !p.read(cx).keys_menu_open()
         {
             p.read(cx).focus_page();
         }

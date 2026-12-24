@@ -35,6 +35,7 @@ gpui::actions!(
         FocusSidebar,
         AskClaude,
         TogglePrPane,
+        ToggleWebKeys,
         NewChat,
         GoBack,
         GoForward,
@@ -523,6 +524,14 @@ pub static SHORTCUTS: &[Shortcut] = &[
         || Box::new(TogglePrPane),
         TOOLS,
         "On a PR's web tab: the PR pane beside it, or into it, or close it",
+        true,
+    ),
+    s(
+        "ctrl-alt-k",
+        None,
+        || Box::new(ToggleWebKeys),
+        TOOLS,
+        "On a web tab: the menu with the vim keys of this site",
         true,
     ),
     s(

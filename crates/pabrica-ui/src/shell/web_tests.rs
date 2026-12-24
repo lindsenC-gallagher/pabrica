@@ -176,6 +176,62 @@ fn the_pr_pane_key_opens_it_then_enters_it_then_closes_it() {
 }
 
 #[test]
+fn the_keys_menu_opens_and_closes_by_key_from_the_page_and_the_toolbar() {
+    use crate::webview::PAGE_HAS_KEYS;
+    with_tab(|ws, cx| {
+        use crate::keymap::KeymapStyle;
+        for style in [KeymapStyle::Vim, KeymapStyle::Default] {
+            cx.update(|_, cx| crate::keymap::apply(&Default::default(), style, cx));
+            settle(cx);
+            // `debug_bounds` keeps the place of a menu that is gone, so ask the pane.
+            let open = |cx: &mut VisualTestContext| {
+                ws.read_with(cx, |w, cx| {
+                    w.shown_web(cx).unwrap().read(cx).keys_menu_open()
+                })
+            };
+            let focused = |cx: &mut VisualTestContext| cx.update(|w, cx| w.focused(cx));
+            PAGE_HAS_KEYS.set(false);
+            let before = focused(cx);
+            cx.update(|_, cx| crate::webview::run_app("pabrica::ToggleWebKeys", true, cx));
+            settle(cx);
+            assert!(open(cx) && !PAGE_HAS_KEYS.get(), "{style:?}");
+            assert_ne!(focused(cx), before, "the menu has the keys");
+            assert!(cx.debug_bounds("web-keys-menu").is_some());
+            cx.simulate_keystrokes("escape");
+            settle(cx);
+            assert!(!open(cx) && PAGE_HAS_KEYS.get(), "Esc, {style:?}");
+
+            // The app has the keys: the same key opens it, and closes it from inside.
+            PAGE_HAS_KEYS.set(false);
+            cx.simulate_keystrokes("ctrl-alt-k");
+            settle(cx);
+            assert!(open(cx) && !PAGE_HAS_KEYS.get(), "{style:?}");
+            cx.simulate_keystrokes("ctrl-alt-k");
+            settle(cx);
+            assert!(!open(cx) && PAGE_HAS_KEYS.get(), "{style:?}");
+
+            // From the address box too, and a click on the button still works.
+            click("web-address", cx);
+            settle(cx);
+            cx.simulate_keystrokes("ctrl-alt-k");
+            settle(cx);
+            assert!(open(cx), "from the address box, {style:?}");
+            cx.simulate_keystrokes("escape");
+            settle(cx);
+            assert!(!open(cx));
+            click("web-keys", cx);
+            settle(cx);
+            assert!(open(cx));
+            PAGE_HAS_KEYS.set(false);
+            let page = at("web-page", cx);
+            cx.simulate_click(page.center(), gpui::Modifiers::none());
+            settle(cx);
+            assert!(!open(cx) && !PAGE_HAS_KEYS.get(), "a click, {style:?}");
+        }
+    });
+}
+
+#[test]
 fn page_pr_pane_and_chat_all_fit_at_1100_and_stand_side_by_side_when_wide() {
     with_tab(|ws, cx| {
         go_to(&ws, PR, cx);

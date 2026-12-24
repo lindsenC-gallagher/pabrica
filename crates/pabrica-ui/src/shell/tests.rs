@@ -343,6 +343,7 @@ fn every_action_is_marked_for_the_api_or_the_window() {
         "pabrica::TogglePinDetail",
         "pabrica::TogglePinFeed",
         "pabrica::TogglePrPane",
+        "pabrica::ToggleWebKeys",
         "pabrica::ToggleSidebar",
         // It shows text that can hold a secret.
         "pabrica::ShowUnsaved",

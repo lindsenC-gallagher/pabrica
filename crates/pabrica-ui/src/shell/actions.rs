@@ -299,6 +299,10 @@ impl Workspace {
             self.open_palette(window, cx);
         } else if is(&keymap::TogglePrPane) {
             self.toggle_pr_pane(window, cx);
+        } else if is(&keymap::ToggleWebKeys) {
+            if let Some(p) = self.shown_web(cx) {
+                p.update(cx, |p, cx| p.toggle_keys_menu(cx));
+            }
         } else if is(&ToggleKeyHints) {
             self.toggle_key_hints(window, cx);
         } else if is(&AskClaude) {

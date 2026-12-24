@@ -128,7 +128,11 @@ pub fn update_script(cfg: &WebKeysConfig) -> String {
 }
 
 /// The app's own actions that a key in the page runs, as `pabrica::` names.
-pub const APP_ACTIONS: [&str; 2] = ["pabrica::AskClaude", "pabrica::TogglePrPane"];
+pub const APP_ACTIONS: [&str; 3] = [
+    "pabrica::AskClaude",
+    "pabrica::TogglePrPane",
+    "pabrica::ToggleWebKeys",
+];
 
 /// The keys in the page for [`APP_ACTIONS`], as the page script spells them. A page can only
 /// spare a key held with Ctrl or Alt, so a leader path or a plain key falls back to the default.
@@ -395,12 +399,13 @@ mod tests {
     }
 
     #[test]
-    fn ask_claude_and_the_pr_pane_have_a_key_in_the_page_in_both_key_styles() {
+    fn ask_claude_the_pr_pane_and_the_keys_menu_have_a_key_in_the_page_in_both_key_styles() {
         use crate::keymap::{ActiveKeys, KeymapStyle};
         let (ask, pr) = ("pabrica::AskClaude", "pabrica::TogglePrPane");
+        let menu = "pabrica::ToggleWebKeys";
         for style in [KeymapStyle::Default, KeymapStyle::Vim] {
             let keys = ActiveKeys::resolve(&Default::default(), style).0;
-            let want = json!({ "ctrl-j": ask, "ctrl-alt-r": pr });
+            let want = json!({ "ctrl-j": ask, "ctrl-alt-r": pr, "ctrl-alt-k": menu });
             assert_eq!(app_keys(&keys), want, "{style:?}");
             assert!(app_script(&keys).contains(&want.to_string()));
         }
@@ -410,10 +415,11 @@ mod tests {
         };
         assert_eq!(
             mine("alt-shift-q"),
-            json!({ "alt-shift-q": ask, "ctrl-alt-r": pr })
+            json!({ "alt-shift-q": ask, "ctrl-alt-r": pr, "ctrl-alt-k": menu })
         );
         // A plain key would be taken from the page's own text and keys.
-        assert_eq!(mine("q"), json!({ "ctrl-j": ask, "ctrl-alt-r": pr }));
+        let plain = json!({ "ctrl-j": ask, "ctrl-alt-r": pr, "ctrl-alt-k": menu });
+        assert_eq!(mine("q"), plain);
     }
 
     #[test]
