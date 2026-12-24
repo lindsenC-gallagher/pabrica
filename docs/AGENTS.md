@@ -65,6 +65,17 @@ S0 has finished, so these rules replace "only S0 edits" for shared files:
 - **Never use `SendKeys`, `SendInput`, `keybd_event`, AutoHotkey, or any tool that types or clicks into windows.** The user is working on this PC. Keys go to whatever window is in front, not yours. This already typed commands into the user's own window once.
 - To drive the app in a test, use gpui test-support, the `pabrica api` socket, or the debug-only `PABRICA_UI_DEMO` startup script. Screenshots with `PrintWindow` are fine: they only read.
 
+## Everything works without a mouse
+
+I must be able to do everything in the app by keyboard. Vim style is the one I use, so it comes first.
+
+- **Every action has a key in both styles.** That covers buttons, tabs, menus, dialogs, pickers, toasts, reordering, resizing and scrolling. If the mouse can do it, a key can too. One exception: a key that works everywhere never allows, approves, posts, merges, closes or deletes. A key opens the item, and the answer has its own key there.
+- **One action has one key.** Use the key it already has on other pages. Look in `keymap.rs` and the table below before you pick a new one.
+- **Vim keys mean what they mean in vim.** `h j k l`, `g g`, `G`, `/`, `Esc` and `Ctrl+D` never get a different meaning, except where the table below says so and why.
+- **The keys always have a place to be.** Something visible has the focus after a page, panel or dialog opens or closes. `Tab` and `Esc` never lead to a dead end.
+- **The key can be found.** Show it on the button or in its tooltip, and list it on the key sheet.
+- **It is tested.** A new action comes with a test that does it by key alone, in both styles.
+
 ## Keys that do the same on every page
 
 These keys do the same on every page, panel and list, in both key styles. `keyboard_tests/shared.rs` presses them on each one. It has the same exceptions as this table, so change both together.
