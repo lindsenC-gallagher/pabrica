@@ -409,6 +409,8 @@ pub struct DevopsPage {
     pub shown: bool,
     last_shown: Option<Instant>,
     last_pods: Option<Instant>,
+    /// The line just ticked in it, so the menu is kept after that pick.
+    column_ticked: Option<usize>,
     _subs: Vec<Subscription>,
     _poll: Task<()>,
 }
@@ -567,6 +569,7 @@ impl DevopsPage {
             last_pods: None,
             _subs: subs,
             _poll: poll,
+            column_ticked: None,
         };
         page.reload_metric_files();
         page.load_config(false, cx);
@@ -1432,37 +1435,64 @@ impl DevopsPage {
         cx.notify();
     }
 
-    /// Opens the Columns menu; `Alt+C` and a click both land here.
-    fn open_columns(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.view != DevopsView::Kubernetes || self.columns_menu.is_some() {
-            return;
-        }
+    /// Fills the Columns menu with a line per column, ticked when it shows.
+    fn column_lines(
+        &self,
+        cx: &Context<Self>,
+    ) -> impl FnOnce(PopupMenu, &mut Window, &mut Context<PopupMenu>) -> PopupMenu + use<> {
         let kind = self.kind();
         let hidden: Vec<String> = match self.cfg.kube.columns.get(kind.key()) {
             Some(p) => p.hidden.clone(),
             None => vec!["context".into()],
         };
         let page = cx.weak_entity();
-        let menu = PopupMenu::build(window, cx, move |mut menu, _, _| {
-            for c in columns(kind).into_iter().filter(|c| hideable(c.key)) {
+        move |mut menu, _, _| {
+            let all = columns(kind).into_iter().filter(|c| hideable(c.key));
+            for (i, c) in all.enumerate() {
                 let page = page.clone();
                 let key = c.key;
                 menu = menu.item(
                     PopupMenuItem::new(c.name)
                         .checked(!hidden.iter().any(|h| h == key))
                         .on_click(move |_, _, cx| {
-                            let _ = page.update(cx, |p, cx| p.toggle_column(key, cx));
+                            let _ = page.update(cx, |p, cx| {
+                                p.column_ticked = Some(i);
+                                p.toggle_column(key, cx);
+                            });
                         }),
                 );
             }
             menu
-        });
+        }
+    }
+
+    /// Opens the Columns menu; `Alt+C` and a click both land here.
+    fn open_columns(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.view != DevopsView::Kubernetes || self.columns_menu.is_some() {
+            return;
+        }
+        let lines = self.column_lines(cx);
+        let menu = PopupMenu::build(window, cx, lines);
         let sub = cx.subscribe_in(
             &menu,
             window,
-            |this, _, _: &gpui::DismissEvent, window, cx| {
-                this.columns_menu = None;
-                window.focus(&this.focus, cx);
+            |this, menu, _: &gpui::DismissEvent, window, cx| {
+                let Some(ticked) = this.column_ticked.take() else {
+                    this.columns_menu = None;
+                    window.focus(&this.focus, cx);
+                    cx.notify();
+                    return;
+                };
+                // The menu ends on every pick: keep it, with the new ticks and the same line.
+                let lines = this.column_lines(cx);
+                menu.update(cx, |m, cx| m.rebuild(window, cx, lines));
+                let keys = menu.focus_handle(cx);
+                window.focus(&keys, cx);
+                window.defer(cx, move |window, cx| {
+                    for _ in 0..=ticked {
+                        keys.dispatch_action(&gpui_base::actions::SelectDown, window, cx);
+                    }
+                });
                 cx.notify();
             },
         );
@@ -1929,7 +1959,7 @@ impl DevopsPage {
                 })
                 .small()
                 .ghost()
-                .on_click(cx.listener(|this, _, _, cx| this.load_incidents(cx))),
+                .on_click(cx.listener(|this, _, _, cx| this.refresh(cx))),
         );
         self.pd.forget_drawn();
         let mut body = v_flex().px_3().gap_1();
@@ -3851,7 +3881,7 @@ mod keyboard_tests {
                             page.read_with(cx, |p, _| visible_columns(p.kind(), &p.cfg.kube).len())
                         };
                         let before = shown(cx);
-                        for k in ["alt-c", "down", key] {
+                        let press = |k: &str, cx: &mut gpui::VisualTestContext| {
                             cx.simulate_keystrokes(k);
                             cx.run_until_parked();
                             cx.update(|window, cx| window.draw(cx).clear(cx));
@@ -3902,8 +3932,16 @@ mod keyboard_tests {
                 let draw = |cx: &mut gpui::VisualTestContext| {
                     cx.update(|window, cx| window.draw(cx).clear(cx))
                 };
+                        };
+                        for k in ["alt-c", "down", "down", key] {
+                            press(k, cx);
                 let focused = |cx: &mut gpui::VisualTestContext| cx.update(|w, cx| w.focused(cx));
                 let lines = |cx: &mut gpui::VisualTestContext| {
+                        // Still open, at the same line: the key again takes the tick back.
+                        press(key, cx);
+                        assert_eq!(shown(cx), before, "{key} again in {style:?}");
+                        press("escape", cx);
+                        page.read_with(cx, |p, _| assert!(p.columns_menu.is_none()));
                     page.read_with(cx, |p, cx| p.table.read(cx).delegate().lines.len())
                 };
                 draw(cx);

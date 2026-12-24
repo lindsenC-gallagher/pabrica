@@ -79,8 +79,13 @@ impl SettingsPage {
         for kind in CLAUDE_KINDS {
             col = col.child(self.pipeline_row(kind, window, cx));
         }
+        let shown = self.config.agents.chat_effort;
+        let shown = shown.map_or("Claude default".to_owned(), |e| e.as_str().to_owned());
+        let path = "agents.chat_effort";
+        let effort = self.kind_picker(path.into(), shown, efforts(), cx);
         col.child(self.section_title("Ask Claude", cx))
             .child(self.model_row(None, "Ask Claude", "The chat panel's model.", window, cx))
+            .child(self.row(path, "Effort", "How hard Ask Claude thinks.", effort, cx))
     }
 
     fn pipeline_row(
@@ -103,10 +108,6 @@ impl SettingsPage {
             .iter()
             .find(|(l, _)| l.split(' ').next() == Some(model.as_str()))
             .map_or(model.clone(), |(l, _)| l.clone());
-        let efforts: Vec<(String, Value)> =
-            std::iter::once(("Claude default".to_owned(), Value::Null))
-                .chain(Effort::ALL.map(|e| (e.as_str().to_owned(), json!(e.as_str()))))
-                .collect();
         let effort_shown = a
             .effort
             .get(&kind)
@@ -135,7 +136,7 @@ impl SettingsPage {
             cx,
         );
         let effort_pick =
-            self.kind_picker(form::kind_path("effort", kind), effort_shown, efforts, cx);
+            self.kind_picker(form::kind_path("effort", kind), effort_shown, efforts(), cx);
         let instructions_path = form::kind_path("instructions", kind);
         let instructions = self.area(
             &instructions_path,
@@ -321,7 +322,9 @@ impl SettingsPage {
         cx: &mut Context<Self>,
     ) -> impl IntoElement + use<> {
         let this = cx.entity().downgrade();
-        Button::new(SharedString::from(format!("pick-{path}")))
+        let id = format!("pick-{path}");
+        Button::new(SharedString::from(id.clone()))
+            .debug_selector(move || id.clone())
             .label(shown.clone())
             .outline()
             .small()
@@ -377,7 +380,9 @@ impl SettingsPage {
         let this = cx.entity().downgrade();
         let shown = current.clone().unwrap_or_else(|| "Role default".into());
         let key = path.clone();
-        let picker = Button::new(SharedString::from(format!("op-model-{path}")))
+        let id = format!("op-model-{path}");
+        let picker = Button::new(SharedString::from(id.clone()))
+            .debug_selector(move || id.clone())
             .label(shown.clone())
             .outline()
             .small()
@@ -475,6 +480,13 @@ impl SettingsPage {
             .child(self.section_title("By row", cx))
             .child(group_table("row", &s.by_row, true, cx))
     }
+}
+
+/// What an effort picker offers: Claude's own default, then every level.
+fn efforts() -> Vec<(String, Value)> {
+    std::iter::once(("Claude default".to_owned(), Value::Null))
+        .chain(Effort::ALL.map(|e| (e.as_str().to_owned(), json!(e.as_str()))))
+        .collect()
 }
 
 fn empty(text: String, cx: &Context<SettingsPage>) -> impl IntoElement + use<> {

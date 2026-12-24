@@ -17,7 +17,7 @@ use gpui_component::button::{Button, ButtonVariants};
 use gpui_component::checkbox::Checkbox;
 use gpui_component::input::{Escape, Input, InputEvent, InputState};
 use gpui_component::popover::Popover;
-use gpui_component::{ActiveTheme, IconName, Placement, Sizable, h_flex, v_flex};
+use gpui_component::{ActiveTheme, Disableable as _, IconName, Placement, Sizable, h_flex, v_flex};
 use wry::dpi::{LogicalPosition, LogicalSize};
 use wry::raw_window_handle::{HandleError, HasWindowHandle, RawWindowHandle, WindowHandle};
 use wry::{NewWindowResponse, PageLoadEvent, Rect, WebContext, WebView, WebViewBuilder};
@@ -1493,7 +1493,7 @@ mod tests {
     #[test]
     fn every_toolbar_menu_hides_the_page_while_open() {
         let src = include_str!("pane.rs");
-        let src = src.split("#[cfg(test)]\nmod tests").next().unwrap_or(src);
+        let src = src.split("mod tests {").next().unwrap_or(src);
         assert!(!src.contains(".dropdown_menu("), "a tick would shut it");
         let menus: Vec<&str> = src.split("Popover::new(").skip(1).collect();
         assert!(!menus.is_empty());

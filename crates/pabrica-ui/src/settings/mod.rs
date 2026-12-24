@@ -1243,6 +1243,7 @@ fn screen_context(section: Section, value: &Value) -> ScreenContext {
             "agents.effort",
             "agents.clean_session",
             "agents.chat_model",
+            "agents.chat_effort",
         ],
         Section::Verification => &["verification"],
         Section::Usage => &[],

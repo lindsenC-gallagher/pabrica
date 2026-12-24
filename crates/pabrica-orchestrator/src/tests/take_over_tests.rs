@@ -761,3 +761,27 @@ async fn a_row_that_waits_for_my_claude_on_another_row_of_one_checkout_says_so()
     assert!(told.unwrap().body.contains("in the repo app"));
     assert_eq!(h.driver.count(), 1, "no agent beside me");
 }
+
+#[tokio::test]
+async fn take_over_and_open_terminal_run_in_the_repos_container_when_it_has_one() {
+    for on in [true, false] {
+        let mut cfg = config();
+        cfg.repos[0].devcontainer = on;
+        let h = H::with(Arc::new(MemoryStore::new()), LiveDriver::default(), cfg);
+        let (task, session, _) = h.take_over_one().await;
+        let folder = h.session(&session).await.cwd;
+        h.call(shell_on(&h.task(&task).await.row_id)).await;
+        for program in ["claude", "bash"] {
+            let spec = h.take_pty().spec;
+            assert_eq!(spec.cwd, folder, "{program}");
+            let docker = spec.program.starts_with("docker");
+            assert_eq!(docker, on, "{program}: {}", spec.program);
+            let inside = |a: &str| spec.args.iter().any(|x| x == a);
+            assert_eq!(inside(program), on, "{program}: {:?}", spec.args);
+            assert_eq!(inside("/workspaces/app"), on, "{program}: {:?}", spec.args);
+        }
+        let attached = h.containers.attached.lock().unwrap().clone();
+        assert!(attached.iter().all(|f| *f == folder), "{attached:?}");
+        assert_eq!(attached.is_empty(), !on);
+    }
+}

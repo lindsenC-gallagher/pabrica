@@ -18,6 +18,8 @@ mod answers;
 mod buttons;
 #[path = "keyboard_tests/cursor.rs"]
 mod cursor;
+#[path = "keyboard_tests/every_page.rs"]
+mod every_page;
 #[path = "keyboard_tests/forms.rs"]
 mod forms;
 #[path = "keyboard_tests/notes.rs"]

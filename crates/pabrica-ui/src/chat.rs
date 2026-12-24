@@ -1767,6 +1767,7 @@ impl ChatPanel {
         let model = {
             let (this, current) = (this.clone(), self.model.clone());
             Button::new("chat-model")
+                .debug_selector(|| "chat-model".into())
                 .label(self.model.clone())
                 .max_w_full()
                 .child(crate::keymap::key_hint("M"))
@@ -1798,6 +1799,7 @@ impl ChatPanel {
                     .unwrap_or_default()
             });
             Button::new("chat-effort")
+                .debug_selector(|| "chat-effort".into())
                 .label(label)
                 .child(crate::keymap::key_hint("E"))
                 .ghost()
