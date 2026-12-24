@@ -489,6 +489,27 @@ pub fn insights_url(
     )
 }
 
+/// One log line in the AWS console: its stream, from that line on. The console wants the group and
+/// the stream encoded twice.
+pub fn log_line_url(region: &str, l: &LogLine) -> String {
+    let keep = "-_.!~*'()";
+    let part = |s: &str| encode(&encode(s, '%', keep, true), '$', keep, true);
+    let stream = l.stream.as_deref().map(|s| format!("/{}", part(s)));
+    let event = l.event.as_deref().map(|e| format!("&refEventId={e}"));
+    let at = format!(
+        "?start={}{}",
+        l.at.timestamp_millis(),
+        event.unwrap_or_default()
+    );
+    format!(
+        "{}#logsV2:log-groups/log-group/{}/log-events{}{}",
+        console_home(region, "cloudwatch"),
+        part(&l.group),
+        stream.unwrap_or_default(),
+        encode(&at, '$', keep, true)
+    )
+}
+
 fn console_home(region: &str, service: &str) -> String {
     match region.trim() {
         "" => format!("https://console.aws.amazon.com/{service}/home"),
@@ -669,6 +690,21 @@ mod tests {
     use pabrica_logs::parse::{LogFormat, parse_line};
 
     #[test]
+    fn the_link_of_a_line_opens_its_stream_at_that_line() {
+        let mut l: LogLine = serde_json::from_value(serde_json::json!({
+            "at": "2026-12-24T10:00:00.250Z", "source": "dev", "message": "x",
+            "group": "/aws/ecs/api", "stream": "web/1[a]", "event": "3788"
+        }))
+        .unwrap();
+        assert_eq!(
+            log_line_url("us-east-1", &l),
+            "https://us-east-1.console.aws.amazon.com/cloudwatch/home?region=us-east-1#logsV2:log-groups/log-group/$252Faws$252Fecs$252Fapi/log-events/web$252F1$255Ba$255D$3Fstart$3D1798106400250$26refEventId$3D3788"
+        );
+        (l.stream, l.event) = (None, None);
+        assert!(log_line_url("", &l).ends_with("api/log-events$3Fstart$3D1798106400250"));
+    }
+
+    #[test]
     fn a_row_is_cut_into_runs_by_token_and_background() {
         let text = "2026-01-31T09:00:00Z ERROR boom here";
         let parsed = parse_line(text, LogFormat::Iso8601);
@@ -742,6 +778,7 @@ mod tests {
             stream: None,
             message: msg.into(),
             trace: None,
+            event: None,
         };
         let text = cloud_text(&[line(0, "first\nsecond"), line(1, r#"{"a":1}"#)]);
         let rows: Vec<&str> = text.lines().collect();

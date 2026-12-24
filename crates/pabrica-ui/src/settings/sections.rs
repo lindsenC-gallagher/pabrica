@@ -1180,6 +1180,26 @@ impl SettingsPage {
             )
             .child(zoom("font-larger", "A+", 1))
             .child(zoom("font-reset", "Reset", 0));
+        let code = |id: &'static str, label: &'static str, step: i8| {
+            Button::new(id)
+                .label(label)
+                .outline()
+                .small()
+                .on_click(move |_, window, cx| crate::zoom::step_editor(step, window, cx))
+        };
+        let editor_size = h_flex()
+            .gap_1()
+            .items_center()
+            .child(code("code-smaller", "A-", -1))
+            .child(
+                div()
+                    .w(px(56.0))
+                    .text_center()
+                    .text_sm()
+                    .child(format!("{} px", crate::zoom::editor_size(cx))),
+            )
+            .child(code("code-larger", "A+", 1))
+            .child(code("code-reset", "Reset", 0));
         let mut col = v_flex()
             .child(self.row(
                 "app.theme",
@@ -1193,6 +1213,13 @@ impl SettingsPage {
                 "Text size",
                 "12 to 24 px. Ctrl+= and Ctrl+- change it anywhere; Ctrl+Shift+0 resets it.",
                 font_size,
+                cx,
+            ))
+            .child(self.row(
+                "ui.editor.zoom",
+                "Text size in the editors",
+                "8 to 32 px, for Files and REST. Ctrl+Alt+= and Ctrl+Alt+-, or Ctrl and the mouse wheel over an editor. Ctrl+Alt+0 resets it.",
+                editor_size,
                 cx,
             ))
             .child(self.text_row(

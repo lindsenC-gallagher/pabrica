@@ -1,10 +1,14 @@
 //! UI font size (U7): `appearance.font_size` in config, changed in Settings or with
 //! Ctrl+= / Ctrl+- / Ctrl+Shift+0. Every rem-based size in the kit scales with it.
-//! Also holds `appearance.font_family`, applied with the size.
+//! Also holds `appearance.font_family`, applied with the size, and `ui.editor.zoom`: how much
+//! bigger or smaller the editors' text is (Ctrl+Alt+= / Ctrl+Alt+- / Ctrl+Alt+0, Ctrl+wheel).
 
 use std::time::Duration;
 
-use gpui::{App, Global, Task, Window, px};
+use gpui::{
+    App, DispatchPhase, Global, HitboxBehavior, IntoElement, ScrollDelta, ScrollEvent, Styled as _,
+    Task, Window, canvas, px,
+};
 use gpui_component::Theme as KitTheme;
 use pabrica_core::{Command, EngineHandle};
 use serde_json::{Value, json};
@@ -12,10 +16,17 @@ use serde_json::{Value, json};
 pub const DEFAULT: f32 = 16.0;
 pub const MIN: f32 = 12.0;
 pub const MAX: f32 = 24.0;
+/// The editors' own range, wider than the app's.
+const EDITOR_MIN: f32 = 8.0;
+const EDITOR_MAX: f32 = 32.0;
 
 #[derive(Default)]
 struct Store {
     size: Option<f32>,
+    /// Pixels on top of what `size` gives the editors.
+    editor: i8,
+    /// Part of a wheel notch not used yet, from a smooth wheel or a touchpad.
+    wheel: f32,
     family: Option<String>,
     /// Set once the config has loaded; nothing is saved before that.
     engine: Option<EngineHandle>,
@@ -65,6 +76,7 @@ pub fn stepped(size: f32, step: i8) -> f32 {
 /// Puts the size in force onto the kit theme; call after a theme is applied.
 pub fn apply(cx: &mut App) {
     let size = size(cx);
+    let code = editor_size(cx);
     let family = cx
         .try_global::<Store>()
         .and_then(|s| s.family.clone())
@@ -74,22 +86,86 @@ pub fn apply(cx: &mut App) {
             t.font_family = family.into();
         }
         t.font_size = px(size);
-        // The kit pairs 13 px code with 16 px text; keep that ratio.
-        t.mono_font_size = px((size * 13.0 / 16.0).round());
+        t.mono_font_size = px(code);
     });
+}
+
+/// The editors' text size for the app's `size`. The kit pairs 13 px code with 16 px text.
+fn editor_px(size: f32, zoom: i8) -> f32 {
+    ((size * 13.0 / 16.0).round() + f32::from(zoom)).clamp(EDITOR_MIN, EDITOR_MAX)
+}
+
+/// The editors' text size in force.
+pub fn editor_size(cx: &App) -> f32 {
+    let zoom = cx.try_global::<Store>().map_or(0, |s| s.editor);
+    editor_px(size(cx), zoom)
+}
+
+/// `ui.editor.zoom` from a `config.get` reply.
+pub fn editor_from_config(config: &Value) -> i8 {
+    let zoom = config.pointer("/ui/editor/zoom").and_then(Value::as_i64);
+    zoom.map_or(0, |z| z.clamp(-24, 24) as i8)
+}
+
+/// One step of the editors' text: `+1`, `-1`, or `0` to reset.
+pub fn step_editor(step: i8, window: &mut Window, cx: &mut App) {
+    let app = size(cx);
+    let store = cx.default_global::<Store>();
+    let zoom = match step {
+        0 => 0,
+        s => store.editor + s,
+    };
+    // At an end of the range the number stops too, so the way back starts at once.
+    let base = (app * 13.0 / 16.0).round();
+    store.editor = (editor_px(app, zoom) - base) as i8;
+    apply(cx);
+    window.refresh();
+    save(cx);
+}
+
+/// Goes over an editor: Ctrl+wheel changes the text size there and does not scroll.
+pub fn on_wheel() -> impl IntoElement {
+    canvas(
+        |bounds, window, _| window.insert_hitbox(bounds, HitboxBehavior::Normal),
+        |_, hitbox, window, _| {
+            window.on_mouse_event(move |ev: &ScrollEvent, phase, window, cx| {
+                if phase != DispatchPhase::Capture
+                    || !ev.modifiers.control
+                    || !hitbox.should_handle_scroll(window)
+                {
+                    return;
+                }
+                cx.stop_propagation();
+                let lines = match ev.delta {
+                    ScrollDelta::Lines(p) => p.y,
+                    ScrollDelta::Pixels(p) => f32::from(p.y) / 20.0,
+                };
+                let store = cx.default_global::<Store>();
+                store.wheel += lines;
+                // One step a notch, however many lines Windows gives it.
+                if store.wheel.abs() >= 1.0 {
+                    let step = store.wheel.signum() as i8;
+                    store.wheel = 0.0;
+                    step_editor(step, window, cx);
+                }
+            });
+        },
+    )
+    .absolute()
+    .top_0()
+    .left_0()
+    .size_full()
 }
 
 /// Sets the size read from the config, and the engine that saves changes from now on.
 /// Called at start and after each config change, so a Settings edit applies at once.
-pub fn init(engine: EngineHandle, size: f32, family: String, window: &mut Window, cx: &mut App) {
-    if !cx.has_global::<Store>() {
-        cx.set_global(Store::default());
-    }
-    let store = cx.global_mut::<Store>();
-    store.family = Some(family);
+pub fn init(engine: EngineHandle, config: &Value, window: &mut Window, cx: &mut App) {
+    let store = cx.default_global::<Store>();
+    store.family = Some(family_from_config(config));
     // A zoom still waiting to be saved wins over the file.
     if store.save.is_none() || store.size.is_none() {
-        store.size = Some(size);
+        store.size = Some(from_config(config));
+        store.editor = editor_from_config(config);
     }
     store.engine = Some(engine);
     apply(cx);
@@ -98,23 +174,26 @@ pub fn init(engine: EngineHandle, size: f32, family: String, window: &mut Window
 
 /// Changes the size, repaints, and saves it 500 ms after the last change.
 pub fn set(size: f32, window: &mut Window, cx: &mut App) {
-    if !cx.has_global::<Store>() {
-        cx.set_global(Store::default());
-    }
-    let size = clamp(size);
-    let store = cx.global_mut::<Store>();
-    store.size = Some(size);
-    let engine = store.engine.clone();
+    cx.default_global::<Store>().size = Some(clamp(size));
     apply(cx);
     window.refresh();
-    let Some(engine) = engine else {
+    save(cx);
+}
+
+fn save(cx: &mut App) {
+    let Some(engine) = cx.global::<Store>().engine.clone() else {
         return;
     };
     let task = cx.spawn(async move |cx| {
         cx.background_executor()
             .timer(Duration::from_millis(500))
             .await;
-        let patch = json!({ "appearance": { "font_size": size } });
+        let patch = cx.update(|cx| {
+            json!({
+                "appearance": { "font_size": size(cx) },
+                "ui": { "editor": { "zoom": cx.global::<Store>().editor } },
+            })
+        });
         let _ = engine.call(Command::ConfigPatch { patch }).await;
         cx.update(|cx| cx.global_mut::<Store>().save = None);
     });
@@ -137,6 +216,18 @@ mod tests {
         assert_eq!(stepped(MAX, 1), MAX);
         assert_eq!(stepped(MIN, -1), MIN);
         assert_eq!(stepped(20.0, 0), DEFAULT);
+    }
+
+    #[test]
+    fn the_editors_text_follows_the_apps_and_stays_in_its_own_range() {
+        assert_eq!(editor_px(16.0, 0), 13.0);
+        assert_eq!(editor_px(16.0, 5), 18.0);
+        assert_eq!(editor_px(24.0, 5), 25.0);
+        assert_eq!(editor_px(16.0, -20), EDITOR_MIN);
+        assert_eq!(editor_px(16.0, 24), EDITOR_MAX);
+        let of = |z: i64| editor_from_config(&json!({ "ui": { "editor": { "zoom": z } } }));
+        assert_eq!((of(3), of(-2), of(900)), (3, -2, 24));
+        assert_eq!(editor_from_config(&json!({})), 0);
     }
 
     #[test]

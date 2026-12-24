@@ -312,6 +312,8 @@ static DEVOPS: &[Entry] = &[
     named("k", "Kubernetes", "devops::ShowKubernetes"),
     named("p", "PagerDuty", "devops::ShowPagerduty"),
     named("s", "AWS sign-in", "devops::SignIn"),
+    named("f", "Live logs, or follow the pod log", "devops::Follow"),
+    named("y", "Copy CloudWatch link", "devops::CopyLink"),
     named(
         "t",
         "Pod table: j k move, Enter opens, l h expand",
@@ -575,6 +577,8 @@ mod tests {
             labels[views.len()..],
             [
                 "AWS sign-in",
+                "Live logs, or follow the pod log",
+                "Copy CloudWatch link",
                 "Pod table: j k move, Enter opens, l h expand"
             ]
         );

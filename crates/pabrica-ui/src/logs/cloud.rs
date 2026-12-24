@@ -277,6 +277,7 @@ impl LogsPage {
             filter: c.form.filter.clone(),
             minutes: c.form.minutes,
             end: c.form.end,
+            since: None,
             mode: c.form.mode,
             limit: READ_LIMIT,
         };

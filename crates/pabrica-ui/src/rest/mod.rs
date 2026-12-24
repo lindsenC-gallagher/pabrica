@@ -2345,6 +2345,7 @@ impl Render for RestPage {
             .key_context(EDITOR_CONTEXT)
             .debug_selector(|| "rest-response".into())
             .child(response)
+            .child(crate::zoom::on_wheel())
             .child(crate::theme::focus_ring(ring(Pane::Response), cx));
         let editor = v_flex()
             .size_full()
@@ -2360,6 +2361,7 @@ impl Render for RestPage {
                     })
                     .debug_selector(|| "rest-editor".into())
                     .child(editor)
+                    .child(crate::zoom::on_wheel())
                     .children(block)
                     .child(crate::theme::focus_ring(ring(Pane::Editor), cx)),
             )

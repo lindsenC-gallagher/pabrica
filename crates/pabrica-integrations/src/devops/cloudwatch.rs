@@ -135,6 +135,7 @@ impl LogsApi for AwsLogs {
                     at_ms: e.timestamp()?,
                     stream: e.log_stream_name().map(str::to_owned),
                     message: e.message()?.to_owned(),
+                    id: e.event_id().map(str::to_owned),
                 })
             }));
             token = page.next_token().map(str::to_owned);

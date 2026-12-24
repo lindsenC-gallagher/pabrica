@@ -11,6 +11,7 @@ mod keys_tests;
 mod kube;
 mod kube_table;
 mod lines;
+mod live;
 mod manage;
 mod metrics;
 mod model;
@@ -113,6 +114,8 @@ gpui::actions!(
         OpenTrace,
         /// Every trace of the results, or of the dashboard, to pick by key.
         PickTrace,
+        /// The CloudWatch link of the line with the cursor, on Logs.
+        CopyLink,
         /// The pod table's columns, to sort by one.
         SortBy,
         /// Star the pod with the cursor, or its namespace.
@@ -151,6 +154,7 @@ const INFO_KEYS: &str = "alt-i";
 const TABLE_KEYS: &str = "t";
 /// The traces: `t` goes to the table on Kubernetes, and to this list on Logs and a dashboard.
 const TRACE_KEYS: &str = "t";
+const LINK_COPY_KEYS: &str = "y";
 const SORT_KEYS: &str = "s";
 const STAR_KEYS: &str = "*";
 /// The pod table with the keys.
@@ -229,6 +233,7 @@ fn bind(cx: &mut App) {
             Some("DevopsPage && !Input && !DataTable"),
         ),
         K::new(TRACE_KEYS, PickTrace, Some("DevopsPage && !Input")),
+        K::new(LINK_COPY_KEYS, CopyLink, Some("DevopsPage && !Input")),
         K::new(SORT_KEYS, SortBy, Some("DevopsPage && !Input")),
         K::new(STAR_KEYS, StarRow, Some("DevopsPage && !Input")),
         K::new(
@@ -497,6 +502,7 @@ pub struct DevopsPage {
     mode: LogMode,
     logs: Option<Result<LogResult, String>>,
     logs_busy: bool,
+    live: Option<live::Live>,
     /// The trace shown in place of the search result.
     trace: Option<(String, Result<LogResult, String>)>,
     // AWS
@@ -634,6 +640,9 @@ impl DevopsPage {
                     if this.shown && this.view == DevopsView::Dashboards {
                         this.tick_metrics(cx);
                     }
+                    if this.shown && this.view == DevopsView::Logs {
+                        this.tick_live(cx);
+                    }
                 });
                 if ok.is_err() {
                     break;
@@ -675,6 +684,7 @@ impl DevopsPage {
             mode: LogMode::Insights,
             logs: None,
             logs_busy: false,
+            live: None,
             trace: None,
             aws: None,
             aws_busy: false,
@@ -893,6 +903,7 @@ impl DevopsPage {
         self.close_pod(cx);
         self.groups.clear();
         self.logs = None;
+        self.live = None;
         self.trace = None;
         self.aws = None;
         self.panels.clear();
@@ -1876,6 +1887,9 @@ impl DevopsPage {
 
     fn run_logs(&mut self, cx: &mut Context<Self>) {
         let q = self.current_query(cx);
+        if self.is_live() {
+            self.start_live(cx);
+        }
         self.logs_busy = true;
         self.trace = None;
         let engine = self.engine.clone();
@@ -1885,6 +1899,9 @@ impl DevopsPage {
                 this.logs_busy = false;
                 this.logs = Some(logs_of(got));
                 this.lines_cursor = 0;
+                if this.is_live() {
+                    this.live_searched();
+                }
                 cx.notify();
             });
         })
@@ -2016,7 +2033,10 @@ impl DevopsPage {
                         .skip(r.lines.len().saturating_sub(PANEL_ROWS));
                     things.extend(shown.map(|l| {
                         let when = l.at.with_timezone(&chrono::Local).format("%H:%M:%S");
-                        (format!("{when} {}", l.message), line_copies(l, all.clone()))
+                        (
+                            format!("{when} {}", l.message),
+                            line_copies(l, self.line_link(l), all.clone()),
+                        )
                     }));
                 }
                 PanelData::Loading | PanelData::Failed(_) => {}
@@ -3142,6 +3162,29 @@ impl DevopsPage {
                     .small()
                     .primary()
                     .on_click(cx.listener(|this, _, _, cx| this.run_logs(cx))),
+            )
+            .child(
+                Button::new("devops-logs-live")
+                    .debug_selector(|| "devops-logs-live".into())
+                    .child(hint(FOLLOW_KEYS))
+                    .label("Live")
+                    .small()
+                    .ghost()
+                    .selected(self.is_live())
+                    .disabled(groups.is_empty())
+                    .tooltip("Search, then add new lines every 5 seconds while this page shows")
+                    .on_click(cx.listener(|this, _, _, cx| this.toggle_live(cx))),
+            )
+            .children(
+                matches!(&self.logs, Some(Ok(r)) if !r.lines.is_empty()).then(|| {
+                    Button::new("devops-logs-link")
+                        .child(hint(LINK_COPY_KEYS))
+                        .label("Copy link")
+                        .small()
+                        .ghost()
+                        .tooltip("The CloudWatch link of the line with the cursor")
+                        .on_click(cx.listener(|this, _, w, cx| this.copy_line_link(w, cx)))
+                }),
             );
         let mut body = h_flex().flex_1().min_h_0().items_start();
         if groups.is_empty() {
@@ -3375,11 +3418,13 @@ impl DevopsPage {
                     .child(sel(("devops-line-message", i), l.message.clone())),
             )
             .context_menu(move |menu, _, cx| {
-                let all = page
-                    .upgrade()
-                    .map(|p| copy::log_lines_text(p.read(cx).lines_of(of)))
-                    .unwrap_or_default();
-                copy::copies_menu(menu, line_copies(&menu_line, all.into()))
+                let Some(p) = page.upgrade() else {
+                    return menu;
+                };
+                let p = p.read(cx);
+                let all = copy::log_lines_text(p.lines_of(of));
+                let link = p.line_link(&menu_line);
+                copy::copies_menu(menu, line_copies(&menu_line, link, all.into()))
             })
             .into_any_element()
     }
@@ -3796,7 +3841,7 @@ fn container_copies(name: &str, image: &str) -> copy::Copies {
 }
 
 /// `all` is every line of its list.
-fn line_copies(l: &LogLine, all: SharedString) -> copy::Copies {
+fn line_copies(l: &LogLine, link: String, all: SharedString) -> copy::Copies {
     let mut copies: copy::Copies = vec![
         ("Copy message", l.message.clone().into()),
         ("Copy line", copy::log_line_text(l).into()),
@@ -3804,6 +3849,7 @@ fn line_copies(l: &LogLine, all: SharedString) -> copy::Copies {
     if let Some(t) = &l.trace {
         copies.push(("Copy trace id", t.clone().into()));
     }
+    copies.push(("Copy CloudWatch link", link.into()));
     copies.push(("Copy all lines", all));
     copies
 }
@@ -3976,6 +4022,7 @@ impl Render for DevopsPage {
             .on_action(cx.listener(|this, _: &PickLink, w, cx| this.pick_book_link(w, cx)))
             .on_action(cx.listener(|this, _: &OpenTrace, w, cx| this.open_cursor_trace(w, cx)))
             .on_action(cx.listener(|this, _: &PickTrace, w, cx| this.pick_trace(w, cx)))
+            .on_action(cx.listener(|this, _: &CopyLink, w, cx| this.copy_line_link(w, cx)))
             .on_action(cx.listener(|this, _: &SortBy, w, cx| this.pick_sort(w, cx)))
             .on_action(cx.listener(|this, _: &StarRow, w, cx| this.pick_star(w, cx)))
             .on_action(
@@ -3990,7 +4037,9 @@ impl Render for DevopsPage {
                 }
             }))
             .on_action(cx.listener(|this, _: &Follow, _, cx| {
-                if this.open_pod.is_some() {
+                if this.view == DevopsView::Logs {
+                    this.toggle_live(cx);
+                } else if this.open_pod.is_some() {
                     this.follow_log(cx);
                 }
             }))

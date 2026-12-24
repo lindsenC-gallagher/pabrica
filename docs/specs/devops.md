@@ -80,6 +80,8 @@ The **Logs** entry and `Ctrl+2` show DevOps's own Logs view, below. The top-leve
 - Every group's lines join into one timeline, oldest first.
 - A side list shows the trace ids found, most lines first. Click one, or a trace id on any line, to see every line for that trace. **Back to results** returns.
 - An expired SSO sign-in shows the error with the command to run: `aws sso login --profile <profile>`. pabrica never signs in for you.
+- **Live** (`Alt+F`, off until you turn it on, 2026-12-24): it searches, then adds new lines every 5 seconds while the view is on screen. It reads with `FilterLogEvents`, which AWS does not bill, also when the search was an Insights one. On the newest line the cursor goes with the new ones. On another line nothing moves. It keeps the newest 2,000 lines. `Alt+F` again, another environment or a failed search ends it. Away from the page for over 2 minutes, it searches again.
+- **Copy link** (`y`, or **Copy CloudWatch link** in the menu of a line) copies the AWS console link of the line with the cursor: its region, group and stream, from that line on. The Filter mode and Live also know the id of the line, so the console marks it. Insights gives no id.
 
 **AWS**
 

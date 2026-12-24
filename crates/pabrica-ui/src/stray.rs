@@ -355,11 +355,12 @@ impl Render for StrayList {
                 "Its row is closed or not known, or its folder is gone. Copy the text, or delete it.",
             ))
             .child(
-                div().flex_1().min_h_0().child(
-                    Editor::new(&self.editor)
-                        .readonly(true)
-                        .h_full(),
-                ),
+                div()
+                    .flex_1()
+                    .min_h_0()
+                    .relative()
+                    .child(Editor::new(&self.editor).readonly(true).h_full())
+                    .child(crate::zoom::on_wheel()),
             )
             .child(bar)
             .children(self.note.map(|n| div().text_xs().child(n)))

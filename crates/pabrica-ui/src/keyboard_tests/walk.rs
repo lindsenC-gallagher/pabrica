@@ -180,6 +180,50 @@ fn the_rest_response_goes_full_screen_and_resizes_by_the_apps_own_keys() {
 }
 
 #[test]
+fn the_editors_text_grows_by_key_and_by_ctrl_and_the_wheel() {
+    in_both(|ws, cx, style| {
+        let rest = ws.read_with(cx, |w, _| w.rest.clone());
+        ws.update_in(cx, |w, window, cx| {
+            w.go(pabrica_core::Route::Rest, window, cx)
+        });
+        settle(cx);
+        rest.update_in(cx, |r, window, cx| {
+            r.set_vim(style == KeymapStyle::Vim, cx);
+            r.focus_editor(window, cx);
+        });
+        let sizes = |cx: &mut VisualTestContext| {
+            settle(cx);
+            cx.update(|_, cx| (crate::zoom::editor_size(cx), crate::zoom::size(cx)))
+        };
+        let (was, app) = sizes(cx);
+        cx.simulate_keystrokes("ctrl-alt-= ctrl-alt-=");
+        assert_eq!(sizes(cx), (was + 2., app), "{style:?}: only the editors");
+        cx.simulate_keystrokes("ctrl-alt--");
+        assert_eq!(sizes(cx).0, was + 1., "{style:?}");
+        let over = cx.debug_bounds("rest-editor").unwrap().center();
+        let wheel = |y: f32, control: bool, cx: &mut VisualTestContext| {
+            cx.simulate_event(gpui::ScrollEvent {
+                position: over,
+                delta: gpui::ScrollDelta::Lines(gpui::point(0., y)),
+                modifiers: gpui::Modifiers {
+                    control,
+                    ..Default::default()
+                },
+                ..Default::default()
+            })
+        };
+        wheel(3., true, cx);
+        assert_eq!(sizes(cx).0, was + 2., "{style:?}: one step a notch");
+        wheel(3., false, cx);
+        assert_eq!(sizes(cx).0, was + 2., "{style:?}: it only scrolls");
+        wheel(-3., true, cx);
+        assert_eq!(sizes(cx).0, was + 1., "{style:?}");
+        cx.simulate_keystrokes("ctrl-alt-0");
+        assert_eq!(sizes(cx), (was, app), "{style:?}");
+    });
+}
+
+#[test]
 fn the_review_buttons_of_the_prs_page_have_keys() {
     in_both(|ws, cx, style| {
         ws.update_in(cx, |w, window, cx| {

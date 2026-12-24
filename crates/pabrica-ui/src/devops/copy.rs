@@ -125,6 +125,7 @@ mod tests {
             stream: None,
             message: "GET /health 200".into(),
             trace: None,
+            event: None,
         };
         assert_eq!(
             log_line_text(&l),

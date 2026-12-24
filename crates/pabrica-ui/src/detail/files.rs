@@ -2141,6 +2141,7 @@ impl Render for FilesView {
                                 None => d,
                             })
                             .child(main)
+                            .child(crate::zoom::on_wheel())
                             .children(block)
                             .children(sticky),
                     )

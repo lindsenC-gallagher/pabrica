@@ -322,6 +322,15 @@ impl Workspace {
             .find_map(|(z, s)| is(z).then_some(s))
         {
             crate::zoom::step(step, window, cx);
+        } else if let Some(step) = [
+            (&keymap::EditorZoomIn as &dyn Action, 1),
+            (&keymap::EditorZoomOut, -1),
+            (&keymap::EditorZoomReset, 0),
+        ]
+        .into_iter()
+        .find_map(|(z, s)| is(z).then_some(s))
+        {
+            crate::zoom::step_editor(step, window, cx);
         } else if is(&OpenPalette) {
             self.open_palette(window, cx);
         } else if is(&keymap::SearchKeys) {

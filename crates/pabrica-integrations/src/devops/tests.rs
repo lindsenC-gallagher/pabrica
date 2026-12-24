@@ -125,6 +125,7 @@ impl KubeApi for FakeKube {
 struct FakeLogs {
     requests: Mutex<Vec<InsightsRequest>>,
     filters: Mutex<Vec<(String, Option<String>)>>,
+    starts: Mutex<Vec<i64>>,
 }
 
 #[async_trait]
@@ -145,10 +146,11 @@ impl LogsApi for FakeLogs {
         _: &CloudWatchSource,
         group: &str,
         pattern: Option<&str>,
-        _: i64,
+        start: i64,
         _: i64,
         _: u32,
     ) -> Result<Vec<RawEvent>, String> {
+        self.starts.lock().unwrap().push(start);
         self.filters
             .lock()
             .unwrap()
@@ -158,17 +160,20 @@ impl LogsApi for FakeLogs {
             "/ecs/doors-api" => vec![
                 RawEvent {
                     at_ms: at(5),
+                    id: None,
                     stream: Some("s1".into()),
                     message: r#"{"msg":"opened","trace_id":"abc-1"}"#.into(),
                 },
                 RawEvent {
                     at_ms: at(1),
+                    id: None,
                     stream: None,
                     message: "boot".into(),
                 },
             ],
             _ => vec![RawEvent {
                 at_ms: at(3),
+                id: None,
                 stream: None,
                 message: r#"{"msg":"sent","trace_id":"abc-1"}"#.into(),
             }],
@@ -512,6 +517,29 @@ async fn no_sources_is_a_clear_error() {
     };
     let r = d.query(&cfg(), &q, now()).await.unwrap();
     assert_eq!(r.errors, ["No environment named nope"]);
+}
+
+#[tokio::test]
+async fn a_live_read_starts_where_it_is_told() {
+    let logs = Arc::new(FakeLogs::default());
+    let d = Devops::new(Arc::new(FakeKube::default()), logs.clone());
+    let since = now() - chrono::Duration::seconds(35);
+    let mut q = LogQuery {
+        sources: vec!["api".into()],
+        groups: vec!["/ecs/doors-api".into()],
+        mode: LogMode::Filter,
+        minutes: 10,
+        since: Some(since),
+        ..Default::default()
+    };
+    d.query(&cfg(), &q, now()).await.unwrap();
+    q.since = None;
+    d.query(&cfg(), &q, now()).await.unwrap();
+    let back = (now() - chrono::Duration::minutes(10)).timestamp_millis();
+    assert_eq!(
+        *logs.starts.lock().unwrap(),
+        [since.timestamp_millis(), back]
+    );
 }
 
 #[tokio::test]

@@ -97,6 +97,7 @@ pub struct RawEvent {
     pub at_ms: i64,
     pub stream: Option<String>,
     pub message: String,
+    pub id: Option<String>,
 }
 
 /// A row of Insights results: field name and value pairs.
@@ -459,7 +460,8 @@ impl Devops {
     ) -> Result<LogResult, EngineError> {
         let (sources, mut errors) = pick_sources(cfg, &q.sources, &q.groups)?;
         let end = q.end.unwrap_or(now);
-        let start = end - chrono::Duration::minutes(i64::from(q.minutes.max(1)));
+        let back = chrono::Duration::minutes(i64::from(q.minutes.max(1)));
+        let start = q.since.unwrap_or(end - back);
         let fields = cfg.trace_fields();
         let limit = q.limit.clamp(1, 10_000);
         let mut parts = Vec::new();
@@ -921,6 +923,7 @@ pub fn insights_line(source: &str, row: &InsightsRow, trace_fields: &[String]) -
         stream: get("@logStream").map(str::to_owned),
         trace: field_trace.or_else(|| trace_in_message(&message, trace_fields)),
         message,
+        event: None,
     })
 }
 
@@ -934,6 +937,7 @@ fn event_line(source: &str, group: &str, e: &RawEvent, trace_fields: &[String]) 
         stream: e.stream.clone(),
         trace: trace_in_message(&message, trace_fields),
         message,
+        event: e.id.clone(),
     })
 }
 

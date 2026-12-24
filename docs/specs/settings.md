@@ -77,6 +77,7 @@ A control reached by key scrolls into view.
 **Appearance (U7)**
 
 - **Text size**: A- and A+ buttons, 12 to 24 px, and Reset to 16. Writes `appearance.font_size`; the same as `Ctrl+=`, `Ctrl+-` and `Ctrl+Shift+0`.
+- **Text size in the editors**: the same buttons, 8 to 32 px. Writes `ui.editor.zoom`; the same as `Ctrl+Alt+=`, `Ctrl+Alt+-` and `Ctrl+Alt+0`.
 - **Open links in pabrica**: the `ui.webview` switch, on by default. Off sends every link to the system browser.
 - **Pinned pages**: its own section, one card per `ui.pins` entry (title, URL, icon) with **Unpin**, and **Pin a page** to add one.
 - **About**: the last section. It shows the app version, which follows semantic versioning (`major.minor.patch`); a test checks the format. The patch counts commits (2026-12-21): `build.rs` adds the commits since `Cargo.toml`'s version line last changed, so `0.1.0` plus 471 commits shows as `0.1.471`, in About and in the window title. Bump major or minor by hand in `Cargo.toml` (patch back to 0); the count then restarts.

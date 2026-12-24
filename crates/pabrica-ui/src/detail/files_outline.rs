@@ -898,12 +898,17 @@ impl FilesView {
                         ),
                 )
                 .child(
-                    div().flex_1().min_h_0().child(
-                        Editor::new(&peek.editor)
-                            .readonly(true)
-                            .bordered(false)
-                            .h_full(),
-                    ),
+                    div()
+                        .flex_1()
+                        .min_h_0()
+                        .relative()
+                        .child(
+                            Editor::new(&peek.editor)
+                                .readonly(true)
+                                .bordered(false)
+                                .h_full(),
+                        )
+                        .child(crate::zoom::on_wheel()),
                 )
                 .into_any_element(),
         )

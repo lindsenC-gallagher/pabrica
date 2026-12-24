@@ -506,3 +506,94 @@ fn a_trace_id_is_copied_by_key_from_the_trace() {
         assert_eq!(copied.as_deref(), Some("trace-1"));
     });
 }
+
+/// Answers the first log search with one line, and each later one with a line more.
+fn log_engine() -> pabrica_core::EngineHandle {
+    use pabrica_core::{Command, EngineError, EngineHandle, ErrorCode, Reply};
+    let (handle, inbox) = EngineHandle::channel();
+    std::thread::spawn(move || {
+        let mut asked = 0;
+        while let Ok(env) = inbox.requests.recv() {
+            let _ = env.reply.send(match env.command {
+                Command::DevopsLogsQuery(q) => {
+                    asked += 1;
+                    let live = q.since.is_some() && q.mode == LogMode::Filter;
+                    let lines = (0..asked)
+                        .map(|i| LogLine {
+                            event: live.then(|| i.to_string()),
+                            ..log_line(&format!("line {i}"), None)
+                        })
+                        .collect();
+                    match live == (asked > 1) {
+                        true => Ok(Reply::Logs(Box::new(LogResult::new(vec![lines], vec![])))),
+                        false => Err(EngineError::new(ErrorCode::Internal, "the wrong read")),
+                    }
+                }
+                _ => Err(EngineError::new(ErrorCode::NotFound, "not in this test")),
+            });
+        }
+    });
+    handle
+}
+
+#[test]
+fn live_logs_are_opt_in_and_the_link_of_a_line_is_on_y() {
+    on_devops(|page, cx| {
+        page.update(cx, |p, cx| {
+            p.view = DevopsView::Logs;
+            p.cfg = serde_json::from_value(serde_json::json!({
+                "environments": [{ "name": "dev", "log_groups": ["api"],
+                    "aws": { "profile": "dev", "region": "us-east-1" } }]
+            }))
+            .unwrap();
+            p.logs = Some(Ok(LogResult {
+                lines: vec![log_line("one", None), log_line("two", None)],
+                ..Default::default()
+            }));
+            cx.notify();
+        });
+        draw(cx);
+        assert!(
+            !page.read_with(cx, |p, _| p.is_live()),
+            "off until I turn it on"
+        );
+        press("j y", cx);
+        let link = cx.read_from_clipboard().and_then(|c| c.text()).unwrap();
+        assert!(
+            link.starts_with("https://us-east-1.console.aws.amazon.com/cloudwatch/"),
+            "{link}"
+        );
+        assert!(link.contains("/log-group/api/log-events"), "{link}");
+
+        page.update(cx, |p, _| p.engine = log_engine());
+        let end = |cx: &mut VisualTestContext| {
+            crate::link_picker::settle_engine(cx);
+            draw(cx);
+            page.read_with(cx, |p, _| {
+                (
+                    p.lines_cursor + 1,
+                    p.lines_of(LinesOf::Results).len(),
+                    p.is_live(),
+                )
+            })
+        };
+        press("alt-f", cx);
+        assert_eq!(end(cx), (1, 1, true), "the search");
+        page.update(cx, |p, cx| p.read_live(cx));
+        assert_eq!(
+            end(cx),
+            (2, 2, true),
+            "only the new line, and the cursor goes along"
+        );
+        press("k", cx);
+        page.update(cx, |p, cx| p.read_live(cx));
+        assert_eq!(
+            end(cx),
+            (1, 3, true),
+            "off the newest line, the cursor does not move"
+        );
+        press("alt-f", cx);
+        page.update(cx, |p, cx| p.read_live(cx));
+        assert_eq!(end(cx), (1, 3, false), "the same key ends it");
+    });
+}

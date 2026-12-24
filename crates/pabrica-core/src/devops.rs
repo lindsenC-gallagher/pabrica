@@ -120,6 +120,9 @@ pub struct LogQuery {
     /// Defaults to now.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub end: Option<Timestamp>,
+    /// Start here, in place of `minutes` before `end`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub since: Option<Timestamp>,
     pub mode: LogMode,
     /// Most lines per source.
     pub limit: u32,
@@ -133,6 +136,7 @@ impl Default for LogQuery {
             filter: String::new(),
             minutes: 60,
             end: None,
+            since: None,
             mode: LogMode::Insights,
             limit: 500,
         }
@@ -150,6 +154,9 @@ pub struct LogLine {
     pub message: String,
     #[serde(default)]
     pub trace: Option<String>,
+    /// CloudWatch's id of the event. A Logs Insights query gives none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub event: Option<String>,
 }
 
 /// One CloudWatch log group of an environment, from `devops.log_groups`.
@@ -530,6 +537,7 @@ mod tests {
 
     fn line(secs: i64, group: &str, trace: Option<&str>) -> LogLine {
         LogLine {
+            event: None,
             at: Utc.timestamp_opt(1_700_000_000 + secs, 0).unwrap(),
             source: "api".into(),
             group: group.into(),

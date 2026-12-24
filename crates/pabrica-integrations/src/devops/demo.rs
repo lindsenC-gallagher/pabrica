@@ -164,16 +164,19 @@ fn demo_events(group: &str, start_ms: i64, end_ms: i64) -> Vec<RawEvent> {
     vec![
         RawEvent {
             at_ms: at(2),
+            id: None,
             stream: Some(format!("{name}/1")),
             message: format!(r#"{{"msg":"{name} request in","trace_id":"demo-trace-1"}}"#),
         },
         RawEvent {
             at_ms: at(5),
+            id: None,
             stream: Some(format!("{name}/1")),
             message: format!(r#"{{"msg":"{name} took 1200 ms","level":"warn"}}"#),
         },
         RawEvent {
             at_ms: at(8),
+            id: None,
             stream: Some(format!("{name}/2")),
             message: format!(
                 r#"{{"msg":"{name} upstream timed out","level":"error","trace_id":"demo-trace-1"}}"#

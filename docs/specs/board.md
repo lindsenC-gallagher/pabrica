@@ -87,6 +87,7 @@ The board is the main page. It shows every open row as a lane and every task as 
 **Text size (U7)**
 
 - Default 16 px. `Ctrl+=`, `Ctrl+-` and `Ctrl+Shift+0` (reset) change it, 12 to 24 px, saved as `appearance.font_size`.
+- **Editors (2026-12-24):** the text in Files, REST and the diffs has its own size, 8 to 32 px: `Ctrl+Alt+=`, `Ctrl+Alt+-` and `Ctrl+Alt+0` (reset), or Ctrl and the mouse wheel over an editor. It is saved as `ui.editor.zoom`, the difference from what the app's text size gives, so both sizes can change. Test: `the_editors_text_grows_by_key_and_by_ctrl_and_the_wheel`.
 - Column minimums are in rems and the sidebar's width grows with the text, so cards and labels still fit; the board scrolls sideways sooner at large sizes.
 
 **Links and web tabs (U7, U10)**

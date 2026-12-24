@@ -635,6 +635,7 @@ pub fn leaf_paths(v: &Value) -> Vec<String> {
 /// Config keys the page has a control for. `*` is a list index, `**` any key below.
 #[cfg(test)]
 pub const CONTROLLED: &[&str] = &[
+    "ui.editor.zoom",
     "app.launch_at_login",
     "app.start_minimised",
     "features.devops",

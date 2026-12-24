@@ -588,13 +588,7 @@ impl Workspace {
                     crate::telemetry::error(cx, "keymap.problem", &problem.to_string());
                     eprintln!("pabrica: {problem}");
                 }
-                crate::zoom::init(
-                    ws.engine.clone(),
-                    crate::zoom::from_config(&config),
-                    crate::zoom::family_from_config(&config),
-                    window,
-                    cx,
-                );
+                crate::zoom::init(ws.engine.clone(), &config, window, cx);
                 crate::webview::init(&config, ws.engine.clone(), cx);
                 ws.prs.update(cx, |p, cx| p.set_config(&config, window, cx));
                 let vim = keymap::editor_vim_from_config(&config);
