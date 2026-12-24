@@ -329,7 +329,7 @@ impl Workspace {
         } else if let Some(g) = feed_group(a) {
             self.open_feed(Some(g), window, cx);
         } else if is(&ToggleQueue) {
-            self.sidebar.update(cx, |s, cx| s.toggle_queue(cx));
+            self.sidebar.update(cx, |s, cx| s.toggle_queue(window, cx));
         } else if is(&Dismiss) {
             let had_panel = self.feed_open
                 || self.chat_open

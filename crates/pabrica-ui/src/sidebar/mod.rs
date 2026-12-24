@@ -523,11 +523,11 @@ impl Sidebar {
                         Checkbox::new(("token-kind", i))
                             .label(label)
                             .checked(on)
-                            .on_click(move |on, _, cx| {
+                            .on_click(move |on, window, cx| {
                                 let on = *on;
                                 let _ = this.update(cx, |s, cx| match kind {
                                     Some(kind) => s.set_token_kind(kind, on, cx),
-                                    None => s.toggle_queue(cx),
+                                    None => s.toggle_queue(window, cx),
                                 });
                             }),
                     );
@@ -581,20 +581,25 @@ impl Sidebar {
         })
     }
 
-    pub fn toggle_queue(&mut self, cx: &mut Context<Self>) {
-        let cmd = if self.queue.as_ref().is_some_and(|q| q.paused) {
-            Command::OrchestratorResume
-        } else {
-            Command::OrchestratorPause
+    pub fn toggle_queue(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let pause = !self.queue.as_ref().is_some_and(|q| q.paused);
+        let cmd = match pause {
+            true => Command::OrchestratorPause,
+            false => Command::OrchestratorResume,
         };
         if let Some(q) = self.queue.as_mut() {
             q.paused = !q.paused;
         }
         cx.notify();
         let engine = self.engine.clone();
-        cx.spawn(async move |this, cx| {
-            let _ = engine.call(cmd).await;
-            let _ = this.update(cx, |s, cx| s.refresh(cx));
+        cx.spawn_in(window, async move |this, cx| {
+            let done = engine.call(cmd).await.is_ok();
+            let _ = this.update_in(cx, |s, window, cx| {
+                s.refresh(cx);
+                if pause && done {
+                    crate::running::ask(engine, None, window, cx);
+                }
+            });
         })
         .detach();
     }

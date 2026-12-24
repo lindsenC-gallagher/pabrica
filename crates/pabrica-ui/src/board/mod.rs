@@ -1325,7 +1325,12 @@ impl BoardView {
         });
     }
 
-    fn toggle_hold(&mut self, row: Option<RowId>, cx: &mut Context<Self>) {
+    pub(crate) fn toggle_hold(
+        &mut self,
+        row: Option<RowId>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let Some(id) = row.or_else(|| self.selected_row()) else {
             return;
         };
@@ -1336,8 +1341,24 @@ impl BoardView {
             hold: Some(hold),
             ..Default::default()
         };
-        let msg = if hold { "Row on hold" } else { "Row released" };
-        self.send(vec![Command::RowUpdate { id, patch }], msg, cx);
+        if !hold {
+            return self.send(vec![Command::RowUpdate { id, patch }], "Row released", cx);
+        }
+        let engine = self.engine.clone();
+        cx.spawn_in(window, async move |this, cx| {
+            let held = vec![Command::RowUpdate {
+                id: id.clone(),
+                patch,
+            }];
+            let result = call_all(&engine, held).await;
+            let _ = this.update_in(cx, |this, window, cx| {
+                if result.is_ok() {
+                    crate::running::ask(engine, Some(id), window, cx);
+                }
+                this.sent(result, "Row on hold".into(), cx);
+            });
+        })
+        .detach();
     }
 
     /// YOLO on or off for a feature or bug row (U9).

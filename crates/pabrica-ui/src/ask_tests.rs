@@ -196,10 +196,11 @@ const FORMS: [(&str, &[&str]); 2] = [
 fn no_question_has_a_plain_key_or_enter_for_a_risky_answer() {
     // Added a question? Run this test, and list its Esc answer here only if that changes nothing.
     // `name` is Cancel on my own merge question.
-    const ESC: [&str; 4] = [
+    const ESC: [&str; 5] = [
         "\"quit-cancel\"",
         "\"recover-later\"",
         "\"recover-copy-later\"",
+        "\"agents-finish\"",
         "name",
     ];
     let mut all = Vec::new();

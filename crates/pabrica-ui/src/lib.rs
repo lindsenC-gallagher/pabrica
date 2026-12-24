@@ -33,6 +33,7 @@ mod reading_cursor;
 mod recovery;
 mod rest;
 mod restore;
+mod running;
 mod settings;
 mod shell;
 mod sidebar;

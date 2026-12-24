@@ -369,7 +369,7 @@ fn grid(this: &BoardView, cx: &mut Context<BoardView>) -> impl IntoElement {
                     .on_action(cx.listener(|this, _: &StartTask, _, cx| this.start_task(cx)))
                     .on_action(cx.listener(|this, _: &Reassign, _, cx| this.reassign(cx)))
                     .on_action(
-                        cx.listener(|this, _: &ToggleHold, _, cx| this.toggle_hold(None, cx)),
+                        cx.listener(|this, _: &ToggleHold, w, cx| this.toggle_hold(None, w, cx)),
                     )
                     .on_action(cx.listener(|this, _: &SplitRow, _, cx| this.split(cx)))
                     .on_action(
@@ -1138,9 +1138,9 @@ fn row_header(
         )
         .id(("hold", index))
         .cursor_pointer()
-        .on_click(cx.listener(move |this, _, _, cx| {
+        .on_click(cx.listener(move |this, _, window, cx| {
             cx.stop_propagation();
-            this.toggle_hold(Some(rid.clone()), cx)
+            this.toggle_hold(Some(rid.clone()), window, cx)
         })),
     );
     if view.row.kind.takes_yolo() {

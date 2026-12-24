@@ -387,7 +387,7 @@ impl Sidebar {
             } else {
                 format!("Pause the queue  {queue_keys}")
             })
-            .on_click(cx.listener(|s, _, _, cx| s.toggle_queue(cx)));
+            .on_click(cx.listener(|s, _, window, cx| s.toggle_queue(window, cx)));
         // One icon per group; stacked on the collapsed rail.
         let mut bell_box = if self.is_collapsed(cx) {
             v_flex().items_center()

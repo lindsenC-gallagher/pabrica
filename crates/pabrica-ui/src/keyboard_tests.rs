@@ -26,6 +26,8 @@ mod forms;
 mod notes;
 #[path = "keyboard_tests/pages_fit.rs"]
 mod pages_fit;
+#[path = "keyboard_tests/running.rs"]
+mod running;
 #[path = "keyboard_tests/safe_keys.rs"]
 mod safe_keys;
 #[path = "keyboard_tests/shared.rs"]
