@@ -10,6 +10,7 @@ mod incidents;
 mod keys_tests;
 mod kube;
 mod kube_table;
+mod lines;
 mod manage;
 mod metrics;
 mod model;
@@ -25,6 +26,7 @@ use std::time::{Duration, Instant};
 
 use crate::form_frame::named_box;
 use crate::reading_cursor::Move;
+use crate::tab_scroll::tab_row;
 use gpui::{
     AnyElement, App, AppContext, Context, Entity, EventEmitter, FocusHandle, Focusable,
     HighlightStyle, InteractiveElement, IntoElement, MouseButton, ParentElement, Render,
@@ -102,10 +104,22 @@ gpui::actions!(
         NewPrometheus,
         OpenFolder,
         PodInTab,
+        PodDetails,
         OpenPagerduty,
         OpenRunbook,
         /// The links and diagrams of the open runbook, to pick by key.
-        PickLink
+        PickLink,
+        /// The trace of the line with the cursor, on Logs.
+        OpenTrace,
+        /// Every trace of the results, or of the dashboard, to pick by key.
+        PickTrace,
+        /// The pod table's columns, to sort by one.
+        SortBy,
+        /// Star the pod with the cursor, or its namespace.
+        StarRow,
+        /// Show one line of a chart, or add and remove one.
+        PickChartLine,
+        ToggleChartLine
     ]
 );
 
@@ -131,8 +145,14 @@ const DELETE_DASH_KEYS: &str = "ctrl-shift-delete";
 const ACK_KEYS: &str = "ctrl-shift-a";
 const RESOLVE_KEYS: &str = "ctrl-shift-r";
 const DOCK_KEYS: &str = "alt-d";
+/// The keys go to the details of the open pod, and back to its log.
+const INFO_KEYS: &str = "alt-i";
 /// Focuses the pod table; plain, like j and k, so it stays out of the filters.
 const TABLE_KEYS: &str = "t";
+/// The traces: `t` goes to the table on Kubernetes, and to this list on Logs and a dashboard.
+const TRACE_KEYS: &str = "t";
+const SORT_KEYS: &str = "s";
+const STAR_KEYS: &str = "*";
 /// The pod table with the keys.
 const TABLE: &str = "DevopsPage > DataTable";
 
@@ -147,6 +167,8 @@ fn bind(cx: &mut App) {
     cx.set_global(Bound);
     let c = Some(CONTEXT);
     cx.bind_keys(crate::reading_cursor::bindings("DevopsPage && !Input"));
+    cx.bind_keys(crate::keymap::jump_bindings(TABLE));
+    cx.bind_keys(crate::keymap::half_bindings(TABLE));
     cx.bind_keys([
         // From a text box too: Manage and its form are mostly boxes.
         K::new("pagedown", crate::reading_cursor::PageDown, c),
@@ -197,9 +219,28 @@ fn bind(cx: &mut App) {
         K::new("alt-y", NewPrometheus, c),
         K::new("ctrl-shift-o", OpenFolder, c),
         K::new("alt-x", PodInTab, c),
+        K::new(INFO_KEYS, PodDetails, c),
         K::new("ctrl-o", OpenPagerduty, c),
         K::new(runbooks::OPEN_KEYS, OpenRunbook, c),
         K::new(runbooks::LINK_KEYS, PickLink, Some("DevopsPage && !Input")),
+        K::new(
+            "enter",
+            OpenTrace,
+            Some("DevopsPage && !Input && !DataTable"),
+        ),
+        K::new(TRACE_KEYS, PickTrace, Some("DevopsPage && !Input")),
+        K::new(SORT_KEYS, SortBy, Some("DevopsPage && !Input")),
+        K::new(STAR_KEYS, StarRow, Some("DevopsPage && !Input")),
+        K::new(
+            metrics::LINE_KEYS,
+            PickChartLine,
+            Some("DevopsPage && !Input"),
+        ),
+        K::new(
+            metrics::ADD_LINE_KEYS,
+            ToggleChartLine,
+            Some("DevopsPage && !Input"),
+        ),
     ]);
 }
 
@@ -224,6 +265,32 @@ fn scroll_to(scroll: &ScrollHandle, m: Move, window: &Window) {
         Move::To(y) => px(-y),
     };
     scroll.set_offset(gpui::point(at.x, y.max(end).min(px(0.))));
+}
+
+type PodTable = TableState<KubeTable>;
+
+/// The row the table's cursor is on, by what it is of: its place changes when the list does.
+fn selected_key(t: &PodTable) -> Option<(usize, RowKey)> {
+    let ix = t.selected_row()?;
+    Some((ix, t.delegate().key(ix)?))
+}
+
+/// The cursor back on that row, or on the one that has its place now.
+fn select_key(
+    t: &mut PodTable,
+    was: Option<(usize, RowKey)>,
+    cx: &mut Context<PodTable>,
+) -> Option<usize> {
+    let (ix, key) = was?;
+    let d = t.delegate();
+    let n = d.lines.len();
+    let same = (0..n).find(|&i| d.key(i).as_ref() == Some(&key));
+    let to = same.unwrap_or(ix.min(n.saturating_sub(1)));
+    let moves = n > 0 && t.selected_row() != Some(to);
+    moves.then(|| {
+        t.set_selected_row(to, cx);
+        to
+    })
 }
 
 /// `i` steps `n` items forward or back, wrapping.
@@ -309,22 +376,46 @@ impl PodTab {
     }
 }
 
+impl Focusable for PodTab {
+    fn focus_handle(&self, cx: &App) -> FocusHandle {
+        self.page.read(cx).focus.clone()
+    }
+}
+
 impl Render for PodTab {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let pane = self.page.update(cx, |p, cx| {
-            p.open_pod.is_some().then(|| p.render_pod_pane(cx))
+            p.open_pod.is_some().then(|| p.render_pod_pane(window, cx))
         });
         let muted = cx.theme().muted_foreground;
-        div()
-            .size_full()
-            .bg(cx.theme().background)
-            .child(pane.unwrap_or_else(|| {
-                div()
-                    .p_4()
-                    .text_color(muted)
-                    .child("No pod open.")
-                    .into_any_element()
-            }))
+        // The page is not drawn while its pod shows here, so this has its focus and its keys.
+        let focus = self.page.read(cx).focus.clone();
+        crate::reading_cursor::on_moves(div(), cx, |this: &mut Self, m, w, cx| {
+            this.page.update(cx, |p, cx| p.move_in_pod(m, w, cx))
+        })
+        .key_context(CONTEXT)
+        .track_focus(&focus)
+        .on_action(cx.listener(|this, _: &PodDetails, w, cx| {
+            this.page.update(cx, |p, cx| p.pod_details(w, cx))
+        }))
+        .on_action(
+            cx.listener(|this, _: &Follow, _, cx| this.page.update(cx, |p, cx| p.follow_log(cx))),
+        )
+        .on_action(cx.listener(|this, _: &Back, w, cx| {
+            match this.page.read(cx).info.contains_focused(w, cx) {
+                true => this.page.update(cx, |p, cx| p.pod_details(w, cx)),
+                false => cx.propagate(),
+            }
+        }))
+        .size_full()
+        .bg(cx.theme().background)
+        .child(pane.unwrap_or_else(|| {
+            div()
+                .p_4()
+                .text_color(muted)
+                .child("No pod open.")
+                .into_any_element()
+        }))
     }
 }
 
@@ -364,6 +455,8 @@ pub struct DevopsPage {
     pods_busy: bool,
     pod_filter: Entity<InputState>,
     table: Entity<TableState<KubeTable>>,
+    /// Rows the cursor was put back on when the list changed: that is no click, so nothing opens.
+    kept_rows: Vec<usize>,
     open_pod: Option<PodKey>,
     /// The pod pane shows in an app tab of its own, not beside the table.
     pub(crate) pod_in_tab: bool,
@@ -377,13 +470,17 @@ pub struct DevopsPage {
     log_errors: Vec<String>,
     log_busy: bool,
     last_log_poll: Option<Instant>,
-    /// The Logs search results (or a trace's lines), and their reading cursor.
+    /// The Logs search results (or a trace's lines), and the line with the cursor.
     lines_scroll: ScrollHandle,
-    lines_cursor: Option<(crate::reading_cursor::ReadingCursor, gpui::Pixels)>,
+    lines_cursor: usize,
     /// The scroll of a dashboard, Manage or AWS, and which of them it is of.
     body_scroll: (Body, ScrollHandle),
     /// The page has the keys, as of the last paint: its cursors show full, not dimmed.
     keyed: bool,
+    /// The details of the open pod, above its log.
+    info: FocusHandle,
+    info_scroll: ScrollHandle,
+    log_keyed: bool,
     // Logs
     log_filter: Entity<InputState>,
     minutes: Entity<InputState>,
@@ -477,8 +574,12 @@ impl DevopsPage {
                 window,
                 |this, _, ev: &TableEvent, window, cx| match ev {
                     // A key only moves the selection; Enter, l and h act on it.
-                    TableEvent::SelectRow(ix) if !window.last_input_was_keyboard() => {
-                        this.select_row(*ix, cx)
+                    TableEvent::SelectRow(ix) => {
+                        if let Some(i) = this.kept_rows.iter().position(|k| k == ix) {
+                            this.kept_rows.remove(i);
+                        } else if !window.last_input_was_keyboard() {
+                            this.select_row(*ix, cx)
+                        }
                     }
                     TableEvent::ColumnWidthsChanged(w) => this.save_widths(w, cx),
                     _ => {}
@@ -554,8 +655,12 @@ impl DevopsPage {
             last_log_poll: None,
             lines_scroll: ScrollHandle::new(),
             body_scroll: Default::default(),
-            lines_cursor: None,
+            lines_cursor: 0,
+            kept_rows: Vec::new(),
             keyed: false,
+            info: cx.focus_handle().tab_stop(true),
+            info_scroll: ScrollHandle::new(),
+            log_keyed: false,
             log_filter,
             minutes,
             groups: Vec::new(),
@@ -1005,7 +1110,8 @@ impl DevopsPage {
                 KubeKind::Pods => self.pods.is_none(),
                 _ => self.resources.is_none(),
             };
-        self.table.update(cx, |t, cx| {
+        let kept = self.table.update(cx, |t, cx| {
+            let at = selected_key(t);
             let d = t.delegate_mut();
             let cols = visible_columns(kind, &view);
             let cols_changed = d.cols != cols;
@@ -1026,7 +1132,9 @@ impl DevopsPage {
                 t.refresh(cx);
             }
             cx.notify();
+            select_key(t, at, cx)
         });
+        self.kept_rows.extend(kept);
         cx.notify();
     }
 
@@ -1065,6 +1173,111 @@ impl DevopsPage {
             self.step_row(1, cx);
         }
         window.focus(&self.table.focus_handle(cx), cx);
+    }
+
+    /// `s`: a column to sort by. The one it is sorted by turns round, as a click on it does.
+    fn pick_sort(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.view != DevopsView::Kubernetes {
+            return cx.propagate();
+        }
+        let me = cx.entity().downgrade();
+        let t = self.table.read(cx).delegate();
+        let by = t.sort.clone();
+        let choice = |label: String, sort: Option<(String, bool)>| {
+            let me = me.clone();
+            crate::link_picker::Item {
+                label,
+                does: std::rc::Rc::new(move |_, cx| {
+                    let _ = me.update(cx, |this, cx| {
+                        let kept = this.table.update(cx, |t, cx| {
+                            let at = selected_key(t);
+                            let d = t.delegate_mut();
+                            d.sort = sort.clone();
+                            d.rebuild();
+                            t.refresh(cx);
+                            select_key(t, at, cx)
+                        });
+                        this.kept_rows.extend(kept);
+                        cx.notify();
+                    });
+                }),
+            }
+        };
+        let mut items: Vec<_> = (t.cols.iter())
+            .map(|c| {
+                let name = if c.key == STAR { "Starred" } else { c.name };
+                match &by {
+                    Some((k, down)) if k == c.key => {
+                        let now = if *down { "↓" } else { "↑" };
+                        choice(
+                            format!("{name} {now}  (turns it round)"),
+                            Some((k.clone(), !down)),
+                        )
+                    }
+                    _ => choice(name.to_owned(), Some((c.key.to_owned(), false))),
+                }
+            })
+            .collect();
+        if by.is_some() {
+            items.push(choice("No sorting".into(), None));
+        }
+        let title = "Sort by  (j k move · Enter sorts · 1-9 picks · / filters · Esc closes)";
+        crate::link_picker::open_titled(title, items, false, window, cx);
+    }
+
+    /// `*`: star the pod with the cursor, or all of its namespace. A star it has comes off.
+    fn pick_star(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.view != DevopsView::Kubernetes {
+            return cx.propagate();
+        }
+        let t = self.table.read(cx);
+        let row = t.selected_row().and_then(|ix| t.delegate().row(ix));
+        let r = match row {
+            Some(kube_table::RowRef::Item(r)) => r.clone(),
+            Some(kube_table::RowRef::Pod(p)) => pod_item(p),
+            None => {
+                let text = "Select a row first, with t and then j or k.";
+                return window.push_notification(text, cx);
+            }
+        };
+        let view = &self.cfg.kube;
+        let star = star_of(view, &r);
+        let (ns, name) = toggle_key(view, &r);
+        let me = cx.entity().downgrade();
+        let toggle = |label: String, ns: &str, name: &str| {
+            let (me, ns, name) = (me.clone(), ns.to_owned(), name.to_owned());
+            crate::link_picker::Item {
+                label,
+                does: std::rc::Rc::new(move |_, cx| {
+                    let _ = me.update(cx, |this, cx| this.toggle_favourite(&ns, &name, cx));
+                }),
+            }
+        };
+        let mut items = vec![match star {
+            Some(f) => toggle(format!("Unstar {}", star_pattern(f, r.kind)), &ns, &name),
+            None => toggle(format!("Star {name}"), &ns, &name),
+        }];
+        let whole = |f: &pabrica_config::Favourite| f.name == "*" && f.namespace == r.namespace;
+        if !star.is_some_and(whole) {
+            let act = if view.favourites.iter().any(whole) {
+                "Unstar"
+            } else {
+                "Star"
+            };
+            let label = format!("{act} everything in the namespace {}", r.namespace);
+            items.push(toggle(label, &r.namespace, "*"));
+        }
+        if let Some(f) = star {
+            let shown = star_pattern(f, r.kind);
+            items.push(crate::link_picker::Item {
+                label: "Edit star pattern…".into(),
+                does: std::rc::Rc::new(move |window, cx| {
+                    let _ = me.update(cx, |p, cx| p.edit_star(&ns, &name, &shown, window, cx));
+                }),
+            });
+        }
+        let title = "Star  (j k move · Enter picks · Esc closes)";
+        crate::link_picker::open_titled(title, items, false, window, cx);
     }
 
     /// `j` and `k` in the pod table: the selection moves, nothing opens.
@@ -1401,13 +1614,15 @@ impl DevopsPage {
         if self.typing(window, cx) {
             window.focus(&self.focus, cx);
             cx.notify();
+        } else if self.info.contains_focused(window, cx) {
+            self.pod_details(window, cx);
         } else if self.view == DevopsView::Kubernetes && self.open_pod.is_some() {
             self.close_pod(cx);
         } else if self.view == DevopsView::Pagerduty && self.books.open.is_some() {
             self.close_runbook(cx);
         } else if self.view == DevopsView::Logs && self.trace.is_some() {
             self.trace = None;
-            self.lines_cursor = None;
+            self.lines_cursor = 0;
             cx.notify();
         } else if self.managing() {
             self.leave_manage(window, cx);
@@ -1436,24 +1651,37 @@ impl DevopsPage {
             };
         }
         if self.view == DevopsView::Logs {
-            let first = match self.trace.as_ref().map(|(_, r)| r).or(self.logs.as_ref()) {
-                Some(Ok(r)) if !r.lines.is_empty() => r.errors.len(),
+            let lines = match self.trace.as_ref().map(|(_, r)| r).or(self.logs.as_ref()) {
+                Some(Ok(r)) => (r.errors.len(), r.lines.len().min(MAX_LINES)),
                 _ => return,
             };
-            let line = self
-                .lines_scroll
-                .bounds_for_item(first)
-                .map_or_else(|| window.line_height(), |b| b.size.height);
-            let (mut c, _) = self.lines_cursor.unwrap_or_default();
-            c.go(m, line, &self.lines_scroll);
-            self.lines_cursor = Some((c, line));
+            let row = window.line_height();
+            self.lines_cursor = lines::step(m, self.lines_cursor, lines, &self.lines_scroll, row);
             return cx.notify();
         }
         if self.view == DevopsView::Kubernetes {
-            self.pod_log.go(m);
+            return self.move_in_pod(m, window, cx);
         } else {
             scroll_to(&self.body_scroll(), m, window);
         }
+        cx.notify();
+    }
+
+    /// In the open pod, in the part that has the keys: its details or its log.
+    fn move_in_pod(&mut self, m: Move, window: &mut Window, cx: &mut Context<Self>) {
+        match self.info.contains_focused(window, cx) {
+            true => scroll_to(&self.info_scroll, m, window),
+            false => self.pod_log.go(m, window.line_height()),
+        }
+        cx.notify();
+    }
+
+    fn pod_details(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let to = match self.info.contains_focused(window, cx) {
+            true => &self.focus,
+            false => &self.info,
+        };
+        window.focus(to, cx);
         cx.notify();
     }
 
@@ -1548,6 +1776,7 @@ impl DevopsPage {
         self.open_pod = Some(key.clone());
         self.detail = None;
         self.pod_log = pod_log::PodLog::new();
+        self.info_scroll = ScrollHandle::new();
         self.log_errors.clear();
         self.sync_table(cx);
         self.poll_logs(cx);
@@ -1647,7 +1876,7 @@ impl DevopsPage {
             let _ = this.update(cx, |this, cx| {
                 this.logs_busy = false;
                 this.logs = Some(logs_of(got));
-                this.lines_cursor = None;
+                this.lines_cursor = 0;
                 cx.notify();
             });
         })
@@ -1672,12 +1901,65 @@ impl DevopsPage {
             let _ = this.update(cx, |this, cx| {
                 this.logs_busy = false;
                 this.trace = Some((id, logs_of(got)));
-                this.lines_cursor = None;
+                this.lines_cursor = 0;
                 cx.notify();
             });
         })
         .detach();
         cx.notify();
+    }
+
+    /// `Enter`: the trace of the line with the cursor.
+    fn open_cursor_trace(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        // A button that has the keys keeps its Enter.
+        if self.view != DevopsView::Logs || !self.focus.is_focused(window) {
+            return cx.propagate();
+        }
+        let (None, Some(Ok(r))) = (&self.trace, &self.logs) else {
+            return;
+        };
+        match r.lines.get(self.lines_cursor).and_then(|l| l.trace.clone()) {
+            Some(id) => self.open_trace(id, cx),
+            None => window.push_notification("This line has no trace.", cx),
+        }
+    }
+
+    /// `t`: the traces of the results, or of the log panels on show.
+    fn pick_trace(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let mut found: Vec<(String, usize)> = Vec::new();
+        let mut count = |lines: &[LogLine]| {
+            for id in lines.iter().filter_map(|l| l.trace.as_ref()) {
+                match found.iter_mut().find(|(f, _)| f == id) {
+                    Some((_, n)) => *n += 1,
+                    None => found.push((id.clone(), 1)),
+                }
+            }
+        };
+        match self.view {
+            DevopsView::Logs if self.trace.is_none() => count(self.lines_of(LinesOf::Results)),
+            DevopsView::Dashboards if self.manage.is_none() && self.metrics_pick.is_none() => {
+                let d = self.last_dashboard.unwrap_or_default();
+                let panels = self.cfg.dashboards.get(d).map_or(0, |d| d.panels.len());
+                (0..panels).for_each(|p| count(self.lines_of(LinesOf::Panel(d, p))));
+            }
+            _ => return cx.propagate(),
+        }
+        if found.is_empty() {
+            return window.push_notification("No line here has a trace.", cx);
+        }
+        let me = cx.entity().downgrade();
+        let items = found.into_iter().map(|(id, n)| {
+            let me = me.clone();
+            let lines = if n == 1 { "line" } else { "lines" };
+            crate::link_picker::Item {
+                label: format!("{id}  ({n} {lines})"),
+                does: std::rc::Rc::new(move |_, cx| {
+                    let _ = me.update(cx, |this, cx| this.open_trace(id.clone(), cx));
+                }),
+            }
+        });
+        let title = "Traces  (j k move · Enter opens · / filters · Esc closes)";
+        crate::link_picker::open_titled(title, items.collect(), false, window, cx);
     }
 
     fn save_panel(&mut self, panel: Panel, cx: &mut Context<Self>) {
@@ -2155,7 +2437,8 @@ impl DevopsPage {
             );
         }
         let (title, pd_id, url) = (inc.title.clone(), inc.id.clone(), inc.url.clone());
-        row.child(steps)
+        let row_id = SharedString::from(format!("devops-pd-steps-{}", inc.id));
+        row.child(tab_row(row_id, steps, &self.pd.scroll, &self.focus))
             .context_menu(move |menu, _, _| {
                 menu.item(copy_item("Copy title", title.clone()))
                     .item(copy_item("Copy incident id", pd_id.clone()))
@@ -2164,7 +2447,7 @@ impl DevopsPage {
             .into_any_element()
     }
 
-    fn render_pods(&mut self, cx: &mut Context<Self>) -> AnyElement {
+    fn render_pods(&mut self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme().clone();
         let kind = self.kind();
         let mut kinds = h_flex().gap_1();
@@ -2259,6 +2542,23 @@ impl DevopsPage {
                         .child("table"),
                 )
                 .children(favs)
+                .child(
+                    Button::new("devops-star")
+                        .child(hint(STAR_KEYS))
+                        .label("Star")
+                        .small()
+                        .ghost()
+                        .tooltip("Star the selected row, or its namespace")
+                        .on_click(cx.listener(|this, _, w, cx| this.pick_star(w, cx))),
+                )
+                .child(
+                    Button::new("devops-sort")
+                        .child(hint(SORT_KEYS))
+                        .label("Sort by")
+                        .small()
+                        .ghost()
+                        .on_click(cx.listener(|this, _, w, cx| this.pick_sort(w, cx))),
+                )
                 .child(columns_menu)
                 .child(
                     Button::new("devops-pods-refresh")
@@ -2324,7 +2624,7 @@ impl DevopsPage {
                         resizable_panel()
                             .size(px(height))
                             .size_range(px(160.0)..px(4000.0))
-                            .child(self.render_pod_pane(cx)),
+                            .child(self.render_pod_pane(window, cx)),
                     )
                     .into_any_element()
             }
@@ -2349,7 +2649,7 @@ impl DevopsPage {
                         resizable_panel()
                             .size(px(width))
                             .size_range(px(280.0)..px(4000.0))
-                            .child(self.render_pod_pane(cx)),
+                            .child(self.render_pod_pane(window, cx)),
                     )
                     .into_any_element()
             }
@@ -2406,8 +2706,22 @@ impl DevopsPage {
     }
 
     /// The pod pane, right of or below the table: the open pod's containers, events and live log.
-    fn render_pod_pane(&mut self, cx: &mut Context<Self>) -> AnyElement {
+    fn render_pod_pane(&mut self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme().clone();
+        let in_info = self.info.contains_focused(window, cx);
+        let in_table = self.table.focus_handle(cx).contains_focused(window, cx);
+        let here = self.focus.contains_focused(window, cx);
+        self.log_keyed = here && !in_info && !in_table && !self.typing(window, cx);
+        // The part with the keys has the coloured line and name.
+        let part = |name: &str, keyed: bool| {
+            h_flex()
+                .px_3()
+                .py_1()
+                .gap_2()
+                .border_t_1()
+                .border_color(if keyed { theme.primary } else { theme.border })
+                .child(section_title(name, &theme).when(keyed, |d| d.text_color(theme.primary)))
+        };
         let title = self
             .open_pod
             .as_ref()
@@ -2491,8 +2805,10 @@ impl DevopsPage {
         let header = header.child(buttons);
         let mut info = v_flex()
             .id("devops-pod-info")
+            .track_focus(&self.info)
             .max_h(px(240.0))
             .overflow_y_scroll()
+            .track_scroll(&self.info_scroll)
             .px_3()
             .py_2()
             .gap_1();
@@ -2601,13 +2917,12 @@ impl DevopsPage {
         }
         self.pod_log.resume_at_end();
         let following = self.pod_log.following();
-        let log_bar = h_flex()
-            .px_3()
-            .py_1()
-            .gap_2()
-            .border_t_1()
-            .border_color(theme.border)
-            .child(section_title("Log", &theme))
+        let info_bar = part("Details", in_info)
+            .debug_selector(|| "pod-details-bar".into())
+            .child(hint(INFO_KEYS))
+            .when(in_info, |d| d.child(muted("j k scroll", &theme)));
+        let log_bar = part("Log", self.log_keyed)
+            .when(here && !self.log_keyed, |d| d.child(hint("escape")))
             .child(
                 div()
                     .text_xs()
@@ -2665,8 +2980,9 @@ impl DevopsPage {
                     return div().into_any_element();
                 };
                 let page = cx.weak_entity();
-                let band = (this.pod_log.cursor() == i)
-                    .then(|| crate::reading_cursor::row_band(this.keyed, cx).into_any_element());
+                let band = (this.pod_log.cursor() == i).then(|| {
+                    crate::reading_cursor::row_band(this.log_keyed, cx).into_any_element()
+                });
                 pod_log_line(i, l, multi, band, &page, cx.theme())
             };
             let lines = gpui::list(self.pod_log.list.clone(), cx.processor(row));
@@ -2677,6 +2993,7 @@ impl DevopsPage {
             .border_l_1()
             .border_color(theme.border)
             .child(header)
+            .child(info_bar)
             .child(info)
             .child(log_bar)
             .child(log)
@@ -2798,7 +3115,7 @@ impl DevopsPage {
                 .ghost()
                 .on_click(cx.listener(|this, _, _, cx| {
                     this.trace = None;
-                    this.lines_cursor = None;
+                    this.lines_cursor = 0;
                     cx.notify();
                 }));
             body = body.child(
@@ -2826,7 +3143,12 @@ impl DevopsPage {
                     .overflow_y_scroll()
                     .px_3()
                     .gap_1()
-                    .child(section_title("Traces", &theme));
+                    .child(
+                        h_flex()
+                            .gap_2()
+                            .child(section_title("Traces", &theme))
+                            .child(hint(TRACE_KEYS)),
+                    );
                 for t in r.traces.iter().take(200) {
                     let (id, copy_id) = (t.id.clone(), t.id.clone());
                     traces = traces.child(
@@ -2938,14 +3260,6 @@ impl DevopsPage {
                         &theme,
                     ));
                 }
-                let first = self.lines_scroll.bounds_for_item(r.errors.len());
-                if let Some((c, line)) = self
-                    .lines_cursor
-                    .or(first.map(|b| (Default::default(), b.size.height)))
-                    .filter(|_| !r.lines.is_empty())
-                {
-                    list = list.child(c.band(line, self.keyed, cx));
-                }
             }
         }
         list.into_any_element()
@@ -2971,13 +3285,20 @@ impl DevopsPage {
                 .text_color(theme.link)
                 .cursor_pointer()
                 .child(short_trace(&t))
+                .tooltip(|w, cx| {
+                    let text = "Open the trace. Enter opens the one of the cursor's line, T lists them all.";
+                    gpui_component::tooltip::Tooltip::new(text).build(w, cx)
+                })
                 .on_click(cx.listener(move |this, _, _, cx| this.open_trace(id.clone(), cx)))
         });
         let page = cx.weak_entity();
         let (message, line, trace_id) =
             (l.message.clone(), copy::log_line_text(l), l.trace.clone());
+        let here = !matches!(of, LinesOf::Panel(..)) && self.lines_cursor == i;
         h_flex()
             .id(("devops-line", i))
+            .relative()
+            .children(here.then(|| crate::reading_cursor::row_band(self.keyed, cx)))
             .gap_3()
             .items_start()
             .py(px(1.0))
@@ -3036,6 +3357,7 @@ impl DevopsPage {
         let Some(dash) = self.cfg.dashboards.get(ix).cloned() else {
             return muted("That dashboard is gone.", &theme).into_any_element();
         };
+        let scroll = self.body_scroll();
         let toolbar = h_flex()
             .px_3()
             .py_2()
@@ -3080,7 +3402,8 @@ impl DevopsPage {
                 .rounded_md()
                 .p_2()
                 .gap_1()
-                .child(
+                .child(tab_row(
+                    ("devops-panel-head", p),
                     h_flex()
                         .child(
                             div()
@@ -3097,7 +3420,9 @@ impl DevopsPage {
                                     cx.listener(move |this, _, _, cx| this.remove_panel(ix, p, cx)),
                                 ),
                         ),
-                );
+                    &scroll,
+                    &self.focus,
+                ));
             card = self.panel_body(card, (ix, p), p, &theme, cx);
             panels = panels.child(card);
         }
@@ -3110,7 +3435,7 @@ impl DevopsPage {
                     .flex_1()
                     .min_h_0()
                     .overflow_y_scroll()
-                    .track_scroll(&self.body_scroll())
+                    .track_scroll(&scroll)
                     .child(panels),
             )
             .into_any_element()
@@ -3427,7 +3752,7 @@ impl Render for DevopsPage {
             DevopsView::Dashboards => self.render_dashboards(window, cx),
             DevopsView::Logs => self.render_logs(cx),
             DevopsView::Aws => self.render_aws(cx),
-            DevopsView::Kubernetes => self.render_pods(cx),
+            DevopsView::Kubernetes => self.render_pods(window, cx),
             DevopsView::Pagerduty => self.render_pagerduty(cx),
         };
         let footer = self.error.clone().map(|e| {
@@ -3512,6 +3837,11 @@ impl Render for DevopsPage {
             }))
             .on_action(cx.listener(|this, _: &Back, w, cx| this.back(w, cx)))
             .on_action(cx.listener(|this, _: &FocusTable, w, cx| this.focus_table(w, cx)))
+            .map(|d| {
+                crate::keymap::on_jumps(d, cx, |this: &mut Self, j, _, cx| {
+                    this.step_row(j.delta(), cx)
+                })
+            })
             .on_action(cx.listener(|this, _: &RowDown, _, cx| this.step_row(1, cx)))
             .on_action(cx.listener(|this, _: &RowUp, _, cx| this.step_row(-1, cx)))
             .on_action(cx.listener(|this, _: &OpenRow, _, cx| this.act_on_row(None, cx)))
@@ -3545,6 +3875,13 @@ impl Render for DevopsPage {
                     this.pod_to_tab(cx);
                 }
             }))
+            .on_action(cx.listener(|this, _: &PodDetails, w, cx| {
+                let shown = this.open_pod.is_some() && !this.pod_in_tab;
+                match this.view == DevopsView::Kubernetes && shown {
+                    true => this.pod_details(w, cx),
+                    false => cx.propagate(),
+                }
+            }))
             .on_action(cx.listener(|this, _: &OpenPagerduty, _, cx| {
                 if this.view == DevopsView::Pagerduty {
                     pd_web::open(cx);
@@ -3552,6 +3889,16 @@ impl Render for DevopsPage {
             }))
             .on_action(cx.listener(|this, _: &OpenRunbook, _, cx| this.key_runbook(cx)))
             .on_action(cx.listener(|this, _: &PickLink, w, cx| this.pick_book_link(w, cx)))
+            .on_action(cx.listener(|this, _: &OpenTrace, w, cx| this.open_cursor_trace(w, cx)))
+            .on_action(cx.listener(|this, _: &PickTrace, w, cx| this.pick_trace(w, cx)))
+            .on_action(cx.listener(|this, _: &SortBy, w, cx| this.pick_sort(w, cx)))
+            .on_action(cx.listener(|this, _: &StarRow, w, cx| this.pick_star(w, cx)))
+            .on_action(
+                cx.listener(|this, _: &PickChartLine, w, cx| this.pick_chart_line(false, w, cx)),
+            )
+            .on_action(
+                cx.listener(|this, _: &ToggleChartLine, w, cx| this.pick_chart_line(true, w, cx)),
+            )
             .on_action(cx.listener(|this, _: &ToggleFavourites, _, cx| {
                 if this.view == DevopsView::Kubernetes && !this.cfg.kube.favourites.is_empty() {
                     this.set_show_all(!this.cfg.kube.show_all, cx);

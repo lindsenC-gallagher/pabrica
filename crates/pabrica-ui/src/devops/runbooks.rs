@@ -8,14 +8,14 @@ use std::path::{Path, PathBuf};
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
     AnyElement, Context, InteractiveElement, IntoElement, ParentElement, ScrollHandle,
-    SharedString, StatefulInteractiveElement, Styled, Window, div, px,
+    SharedString, StatefulInteractiveElement, Styled, Window, div,
 };
 use gpui_component::alert::Alert;
 use gpui_component::button::{Button, ButtonVariants};
 use gpui_component::text::TextView;
 use gpui_component::{ActiveTheme, Selectable, Sizable, h_flex, v_flex};
 use pabrica_config::{Cell, Check, Diagram, Runbook, runbooks_for};
-use pabrica_core::{DevopsView, Incident};
+use pabrica_core::{Command, DevopsView, Incident, Timestamp};
 
 use super::health::{self, Health};
 use super::time_range::TimeRange;
@@ -40,6 +40,8 @@ pub(super) struct Books {
     health: HashMap<(usize, String), (Health, String)>,
     /// Counts the times its cells ran, so an old answer is dropped.
     run: u64,
+    /// When they last ran.
+    read_at: Option<Timestamp>,
 }
 
 pub(super) struct Open {
@@ -64,6 +66,7 @@ impl Default for Books {
             open: None,
             health: HashMap::new(),
             run: 0,
+            read_at: None,
         }
     }
 }
@@ -139,7 +142,15 @@ impl DevopsPage {
 
     pub(super) fn open_runbook(&mut self, id: &str, cx: &mut Context<Self>) {
         let Some(incident) = self.incident(id) else {
-            return;
+            let why = match &self.incidents {
+                Some(Ok(_)) => "That incident is no longer in this list. Select one with Alt+Down.",
+                Some(Err(_)) => {
+                    "The incidents could not be read, so no runbook can open. F5 reads them again."
+                }
+                None => "The incidents are still loading.",
+            };
+            self.error = Some(why.into());
+            return cx.notify();
         };
         let (fits, title) = (self.books.fits(incident), incident.numbered_title());
         let Some(path) = fits.first().cloned() else {
@@ -203,6 +214,7 @@ impl DevopsPage {
 
     fn run_cells(&mut self, cx: &mut Context<Self>) {
         self.forget_cells();
+        self.books.read_at = Some(chrono::Utc::now());
         cx.notify();
         let Some(open) = &self.books.open else { return };
         let Ok(book) = self.books.get(&open.path).cloned() else {
@@ -213,26 +225,22 @@ impl DevopsPage {
         let env = self.book_env(&book);
         let secs = pabrica_config::duration_secs(&book.range).unwrap_or(3_600);
         let span = TimeRange::Last(secs).span(chrono::Utc::now().timestamp());
+        // Checks that need the same read share it, so a namespace is listed once.
+        type Parts = Vec<((usize, String), Check)>;
+        let mut reads: Vec<(Command, Parts)> = Vec::new();
         for (i, cell) in book.cells.iter().enumerate() {
             match cell {
                 Cell::Text(_) => {}
                 Cell::Diagram(d) => {
                     for (id, check) in &d.checks {
-                        let at = (i, id.clone());
                         let Some(cmd) = health::command(check, env.as_deref(), span) else {
                             continue;
                         };
-                        let (engine, check) = (self.engine.clone(), check.clone());
-                        cx.spawn(async move |this, cx| {
-                            let got = health::judge(&check, engine.call(cmd).await);
-                            let _ = this.update(cx, |this, cx| {
-                                if still(this) {
-                                    this.books.health.insert(at, got);
-                                    cx.notify();
-                                }
-                            });
-                        })
-                        .detach();
+                        let part = ((i, id.clone()), check.clone());
+                        match reads.iter_mut().find(|(c, _)| *c == cmd) {
+                            Some((_, parts)) => parts.push(part),
+                            None => reads.push((cmd, vec![part])),
+                        }
                     }
                 }
                 Cell::Panel(panel) => {
@@ -248,6 +256,31 @@ impl DevopsPage {
                 },
             }
         }
+        for (cmd, parts) in reads {
+            let engine = self.engine.clone();
+            cx.spawn(async move |this, cx| {
+                let got = engine.call(cmd).await;
+                let _ = this.update(cx, |this, cx| {
+                    if still(this) {
+                        let judged = parts
+                            .into_iter()
+                            .map(|(at, c)| (at, health::judge(&c, &got)));
+                        this.books.health.extend(judged);
+                        cx.notify();
+                    }
+                });
+            })
+            .detach();
+        }
+    }
+
+    /// " Read at 14:05.", in the clock the page uses.
+    fn read_at(&self) -> String {
+        let at = self
+            .books
+            .read_at
+            .and_then(|t| self.zone().wall(t.timestamp()));
+        at.map_or_else(String::new, |t| format!(" Read at {}.", t.format("%H:%M")))
     }
 
     /// How one part is now. An alarm is read from the incidents the page has.
@@ -265,6 +298,20 @@ impl DevopsPage {
             let check = d.checks.get(id);
             check.map_or(Health::Unknown, |c| self.part_health(cell, id, c).0)
         })
+    }
+
+    /// The charts of the open runbook, each with the place of its answers.
+    pub(super) fn book_charts(&self) -> Vec<(usize, &pabrica_config::MetricsPanel)> {
+        let open = self.books.open.as_ref();
+        let open = open.filter(|_| self.view == DevopsView::Pagerduty);
+        let book = open.and_then(|o| self.books.get(&o.path).ok());
+        let cells = book.map_or(&[][..], |b| &b.cells).iter().enumerate();
+        cells
+            .filter_map(|(i, c)| match c {
+                Cell::Chart(panel) => Some((CHARTS + i, panel)),
+                _ => None,
+            })
+            .collect()
     }
 
     /// `g x`: the links and the diagrams of the open runbook, to pick by key.
@@ -433,8 +480,10 @@ impl DevopsPage {
                             .child(book.title.clone()),
                     )
                     .child(muted(format!(
-                        "{}. Reads {env}, the last {}.",
-                        open.incident, book.range
+                        "{}. Reads {env}, the last {}.{}",
+                        open.incident,
+                        book.range,
+                        self.read_at()
                     )));
                 for (i, cell) in book.cells.iter().enumerate() {
                     page = page.child(match cell {

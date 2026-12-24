@@ -170,6 +170,10 @@ fn pick<T: Copy + 'static>(
     crate::link_picker::open_titled(title, items.collect(), false, window, cx);
 }
 
+/// Show only one line of a chart, and add one to those that show.
+pub(super) const LINE_KEYS: &str = "f";
+pub(super) const ADD_LINE_KEYS: &str = "shift-f";
+
 impl DevopsPage {
     pub(super) fn reload_metric_files(&mut self) {
         self.metric_files =
@@ -204,7 +208,7 @@ impl DevopsPage {
     }
 
     /// The clock times show in: local, or UTC once picked on the toolbar.
-    fn zone(&self) -> Zone {
+    pub(super) fn zone(&self) -> Zone {
         Zone::of(self.cfg.utc)
     }
 
@@ -743,6 +747,51 @@ fn legend_name(s: &MetricSeries) -> String {
 
 impl DevopsPage {
     /// A legend click on panel `panel`'s series `name`; Ctrl adds or removes it.
+    /// The charts on show, each with the place of its answers.
+    fn charts(&self) -> Vec<(usize, &MetricsPanel)> {
+        let all: Vec<_> = match self.picked_metrics().filter(|_| self.on_metrics()) {
+            Some(d) => d.panels.iter().enumerate().collect(),
+            None => self.book_charts(),
+        };
+        let lines = |(_, p): &(usize, &MetricsPanel)| p.kind == PanelKind::Timeseries;
+        all.into_iter().filter(lines).collect()
+    }
+
+    /// The legends of all charts as one list: a click on a line of one, or Ctrl+click with `add`.
+    pub(super) fn pick_chart_line(
+        &mut self,
+        add: bool,
+        window: &mut gpui::Window,
+        cx: &mut Context<Self>,
+    ) {
+        let me = cx.entity().downgrade();
+        let mut items = Vec::new();
+        for (at, panel) in self.charts() {
+            let Some(Ok(series)) = self.metrics_data.get(&(at, Part::Lines)) else {
+                continue;
+            };
+            let pick = self.metrics_legend.get(&at).cloned().unwrap_or_default();
+            for s in series.iter().filter(|s| !s.points.is_empty()).take(10) {
+                let (me, name) = (me.clone(), legend_name(s));
+                let on = if pick.shows(&name) { "●" } else { "○" };
+                items.push(crate::link_picker::Item {
+                    label: format!("{on} {}: {name}", panel.title),
+                    does: std::rc::Rc::new(move |_, cx| {
+                        let _ = me.update(cx, |this, cx| this.pick_legend(at, &name, add, cx));
+                    }),
+                });
+            }
+        }
+        if items.is_empty() {
+            return cx.propagate();
+        }
+        let title = match add {
+            true => "Add or remove a line  (j k move · Enter picks · / filters · Esc closes)",
+            false => "Show only this line  (j k move · Enter picks · / filters · Esc closes)",
+        };
+        crate::link_picker::open_titled(title, items, false, window, cx);
+    }
+
     fn pick_legend(&mut self, panel: usize, name: &str, ctrl: bool, cx: &mut Context<Self>) {
         let all: Vec<String> = match self.metrics_data.get(&(panel, Part::Lines)) {
             Some(Ok(s)) => s
@@ -875,7 +924,7 @@ impl DevopsPage {
                     .when(!on, |d| d.opacity(0.4))
                     .tooltip(|w, cx| {
                         gpui_component::tooltip::Tooltip::new(
-                            "Click: show only this line. Ctrl+click: add or remove it",
+                            "Click or F: show only this line. Ctrl+click or Shift+F: add or remove it. Esc: show all",
                         )
                         .build(w, cx)
                     })

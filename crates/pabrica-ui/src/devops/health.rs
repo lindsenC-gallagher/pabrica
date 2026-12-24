@@ -65,7 +65,7 @@ pub(super) fn command(
     }
 }
 
-pub(super) fn judge(check: &Check, got: Result<Reply, EngineError>) -> (Health, String) {
+pub(super) fn judge(check: &Check, got: &Result<Reply, EngineError>) -> (Health, String) {
     match (check, got) {
         (Check::Pods { name, .. }, Ok(Reply::Pods(list))) => {
             let mine = |p: &str| {
@@ -96,9 +96,9 @@ pub(super) fn judge(check: &Check, got: Result<Reply, EngineError>) -> (Health, 
                 ..
             },
             Ok(Reply::Metrics(series)),
-        ) => values(&series, *red_below, *red_above),
+        ) => values(series, *red_below, *red_above),
         (_, Ok(other)) => (Health::Unknown, format!("Unexpected reply: {other:?}")),
-        (_, Err(e)) => (Health::Unknown, e.message),
+        (_, Err(e)) => (Health::Unknown, e.message.clone()),
     }
 }
 
@@ -135,8 +135,7 @@ pub(super) fn alarm(
         Some(Err(e)) => return (Health::Unknown, e.clone()),
         Some(Ok(list)) => list,
     };
-    let same = |a: &str| a.trim().to_lowercase() == service.trim().to_lowercase();
-    match (list.iter()).find(|i| same(&i.service.name) || same(&i.service.id)) {
+    match (list.iter()).find(|i| pabrica_config::is_service(service, i)) {
         Some(i) => (Health::Bad, i.numbered_title()),
         None => (Health::Unknown, "no open incident".into()),
     }
@@ -187,7 +186,7 @@ mod tests {
                 pods: pods.iter().map(|(n, s)| pod(n, s)).collect(),
                 errors: errors.iter().map(|e| (*e).to_owned()).collect(),
             };
-            judge(&check, Ok(Reply::Pods(Box::new(list)))).0
+            judge(&check, &Ok(Reply::Pods(Box::new(list)))).0
         };
         let (up, down) = (("api-1", "Running"), ("api-2", "CrashLoopBackOff"));
         assert_eq!(all(&[up, ("apiary-1", "Error")], &[]), Health::Good);
@@ -196,7 +195,7 @@ mod tests {
         assert_eq!(all(&[up], &["no access"]), Health::Unknown);
         assert_eq!(all(&[], &[]), Health::Unknown);
         let failed = EngineError::new(pabrica_core::ErrorCode::NotFound, "no kubectl");
-        assert_eq!(judge(&check, Err(failed)).0, Health::Unknown);
+        assert_eq!(judge(&check, &Err(failed)).0, Health::Unknown);
     }
 
     #[test]

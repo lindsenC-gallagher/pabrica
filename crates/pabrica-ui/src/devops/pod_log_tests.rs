@@ -176,3 +176,139 @@ fn a_pod_log_with_no_times_is_not_added_to_itself() {
         }
     });
 }
+
+/// Every part of a line taller than the pane shows on the way down, and on the way up.
+#[test]
+fn a_line_taller_than_the_pane_is_read_to_its_end_before_the_cursor_goes_on() {
+    on_log(5, |page, cx| {
+        page.update(cx, |p, cx| {
+            let mut more = lines(5, 6);
+            more[0].text = "word ".repeat(4000);
+            p.pod_log.add(more);
+            cx.notify();
+        });
+        draw(cx);
+        for (start, there, back) in [("g g", "j", "k"), ("g g", "ctrl-d", "ctrl-u")] {
+            press(start, cx);
+            for (key, from, next) in [(there, true, 6), (back, false, 4)] {
+                let (mut seen, mut last) = (Vec::new(), None);
+                for _ in 0..400 {
+                    press(key, cx);
+                    let at = state(page, cx).0;
+                    let (b, view) = page.read_with(cx, |p, _| {
+                        let list = &p.pod_log.list;
+                        (list.bounds_for_item(5), list.viewport_bounds())
+                    });
+                    if at == 5 {
+                        let b = b.unwrap();
+                        assert!(b.size.height > view.size.height * 2., "it is tall");
+                        seen.push((view.top() - b.top(), view.bottom() - b.top(), b.size.height));
+                    } else if !seen.is_empty() {
+                        last = Some(at);
+                        break;
+                    }
+                }
+                let at = last.expect("the cursor goes on");
+                assert!(if from { at >= next } else { at <= next }, "{key}: {at}");
+                if !from {
+                    seen.reverse();
+                }
+                assert!(seen[0].0 <= px(1.), "{key}: its start shows: {seen:?}");
+                let (_, bottom, all) = seen[seen.len() - 1];
+                assert!(bottom >= all - px(1.), "{key}: its end shows");
+                for two in seen.windows(2) {
+                    assert!(two[1].0 <= two[0].1, "{key} jumps over a part");
+                }
+                press(if from { "shift-g" } else { "g g" }, cx);
+            }
+        }
+    });
+}
+
+fn details(n: usize) -> pabrica_core::devops::PodDetail {
+    let event = |i| {
+        serde_json::json!({ "kind": "Normal", "reason": "Pulled", "message": format!("event {i}"),
+            "count": 1 })
+    };
+    serde_json::from_value(serde_json::json!({
+        "pod": { "context": "dev", "namespace": "doors", "name": "doors-api", "ready": "1/1",
+            "status": "Running", "restarts": 0 },
+        "containers": [], "logs": "", "errors": [],
+        "events": (0..n).map(event).collect::<Vec<_>>()
+    }))
+    .unwrap()
+}
+
+#[test]
+fn the_details_of_a_pod_scroll_by_key_once_they_have_the_keys() {
+    on_log(300, |page, cx| {
+        page.update(cx, |p, cx| {
+            p.detail = Some(Ok(details(40)));
+            cx.notify();
+        });
+        press("g g", cx);
+        let y = |cx: &mut VisualTestContext| page.read_with(cx, |p, _| -p.info_scroll.offset().y);
+        press("j", cx);
+        assert_eq!(
+            (y(cx), state(page, cx).0),
+            (px(0.), 1),
+            "the log has the keys"
+        );
+        press("alt-i", cx);
+        assert!(!page.read_with(cx, |p, _| p.log_keyed));
+        for (down, up) in [
+            ("j", "k"),
+            ("ctrl-d", "ctrl-u"),
+            ("d", "u"),
+            ("pagedown", "pageup"),
+            ("shift-g", "g g"),
+        ] {
+            press(down, cx);
+            assert!(y(cx) > px(0.), "{down}");
+            press(up, cx);
+            assert_eq!(y(cx), px(0.), "{up}");
+        }
+        assert_eq!(state(page, cx).0, 1, "the log did not move");
+        press("escape j", cx);
+        assert_eq!((y(cx), state(page, cx).0), (px(0.), 2));
+        assert!(page.read_with(cx, |p, _| p.log_keyed && p.open_pod.is_some()));
+        press("alt-i alt-i j", cx);
+        assert_eq!(state(page, cx).0, 3, "the same key goes back");
+        press("escape", cx);
+        assert!(page.read_with(cx, |p, _| p.open_pod.is_none()));
+    });
+}
+
+#[test]
+fn a_pod_in_its_own_tab_scrolls_by_key() {
+    crate::link_picker::on_page(
+        |window, cx| {
+            let engine = pabrica_core::fixtures::FakeEngine::start();
+            let page = cx.new(|cx| DevopsPage::new(engine, window, cx));
+            page.update(cx, |p, _| {
+                p.pod_in_tab = true;
+                p.open_pod = Some(("dev".into(), "doors".into(), "doors-api".into()));
+                p.pod_log.add(lines(0, 300));
+            });
+            cx.new(|cx| PodTab::new(page, cx))
+        },
+        |tab, cx| {
+            cx.simulate_resize(size(px(1100.), px(600.)));
+            let page = &tab.read_with(cx, |t, _| t.page.clone());
+            page.update(cx, |p, cx| {
+                p.detail = Some(Ok(details(40)));
+                cx.notify();
+            });
+            draw(cx);
+            press("g g", cx);
+            press("j", cx);
+            assert_eq!(state(page, cx), (1, false));
+            press("alt-i", cx);
+            press("shift-g", cx);
+            assert!(page.read_with(cx, |p, _| p.info_scroll.offset().y) < px(0.));
+            press("escape", cx);
+            press("alt-f", cx);
+            assert!(state(page, cx).1, "it follows again");
+        },
+    );
+}

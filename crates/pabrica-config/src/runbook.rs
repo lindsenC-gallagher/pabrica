@@ -20,14 +20,16 @@ pub struct AlertMatch {
     pub urgency: Option<IncidentUrgency>,
 }
 
+/// Whether `alert` is of the PagerDuty service with this full name or id, in any case.
+pub fn is_service(service: &str, alert: &Incident) -> bool {
+    let same = |a: &str| a.trim().to_lowercase() == service.trim().to_lowercase();
+    same(&alert.service.name) || same(&alert.service.id)
+}
+
 impl AlertMatch {
     /// How many of its fields fit `alert`, or none when one does not.
     fn fits(&self, alert: &Incident) -> Option<usize> {
-        let same = |a: &str, b: &str| a.trim().to_lowercase() == b.trim().to_lowercase();
-        let service = self
-            .service
-            .as_ref()
-            .map(|s| same(s, &alert.service.name) || same(s, &alert.service.id));
+        let service = self.service.as_ref().map(|s| is_service(s, alert));
         let part = |t: &String| {
             alert
                 .title

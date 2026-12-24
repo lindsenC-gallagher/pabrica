@@ -39,6 +39,7 @@ mod shell;
 mod sidebar;
 mod snooze_picker;
 mod stray;
+mod tab_scroll;
 mod tab_strip;
 mod telemetry;
 mod terminal;

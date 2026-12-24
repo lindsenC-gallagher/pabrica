@@ -1,7 +1,7 @@
 //! The open pod's log. Only the lines in view are drawn: there can be 3,000, and one can wrap to
 //! any height.
 
-use gpui::{FollowMode, ListAlignment, ListState, Pixels, px};
+use gpui::{FollowMode, ListAlignment, ListOffset, ListState, Pixels, px};
 use pabrica_core::PodLogLine;
 
 use crate::reading_cursor::Move;
@@ -103,8 +103,16 @@ impl PodLog {
         (top, end.unwrap_or(top))
     }
 
+    /// How much taller than the view line `i` is.
+    fn taller(&self, i: usize) -> Option<Pixels> {
+        let all = self.list.bounds_for_item(i)?.size.height;
+        let over = all - self.list.viewport_bounds().size.height;
+        (over > px(1.)).then_some(over)
+    }
+
     /// A cursor scrolled out of view starts from the view's edge, as in vim. The end follows again.
-    pub fn go(&mut self, m: Move) {
+    /// A line taller than the view is read to its end first, by `row` for each `j`.
+    pub fn go(&mut self, m: Move, row: Pixels) {
         if self.lines.is_empty() {
             return;
         }
@@ -120,9 +128,54 @@ impl PodLog {
             Move::Top | Move::Bottom | Move::To(_) => -(at as f32),
         };
         self.pause();
-        let to = at.saturating_add_signed(by as isize).min(self.last());
+        self.at = Some(at);
+        let down = by > 0.;
+        let view = self.list.viewport_bounds();
+        let tall = self.taller(at).and(self.list.bounds_for_item(at));
+        if let Some(b) = tall.filter(|_| m != Move::Top) {
+            let rest = match down {
+                true => b.bottom() - view.bottom(),
+                false => view.top() - b.top(),
+            };
+            let part = match m {
+                Move::HalfPages(n) => view.size.height * 0.5 * n.abs(),
+                Move::Lines(n) => row * n.abs(),
+                Move::Top | Move::Bottom | Move::To(_) => rest,
+            };
+            if rest > px(1.) {
+                let by = part.min(rest);
+                return self.list.scroll_by(if down { by } else { -by });
+            }
+        }
+        let mut to = at.saturating_add_signed(by as isize).min(self.last());
+        let start = |i| ListOffset {
+            item_ix: i,
+            offset_in_item: px(0.),
+        };
+        if to < at {
+            // A line above the view has no size to read until the list is there.
+            self.list.scroll_to(start(to));
+            if m != Move::Top {
+                to = (to..at)
+                    .rev()
+                    .find(|&i| self.taller(i).is_some())
+                    .unwrap_or(to);
+            }
+        } else {
+            to = (at + 1..=to)
+                .find(|&i| self.taller(i).is_some())
+                .unwrap_or(to);
+        }
         self.at = Some(to);
-        self.list.scroll_to_reveal_item(to);
+        match self.taller(to) {
+            Some(over) => {
+                self.list.scroll_to(start(to));
+                if !down && m != Move::Top {
+                    self.list.scroll_by(over);
+                }
+            }
+            None => self.list.scroll_to_reveal_item(to),
+        }
     }
 
     /// The wheel moved by `dy`: up pauses, and the end is looked for on the way down.

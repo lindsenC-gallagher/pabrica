@@ -39,14 +39,19 @@ The **Logs** entry and `Ctrl+2` show DevOps's own Logs view, below. The top-leve
 | `Ctrl+Enter` | Search (Logs) |
 | `Ctrl+S` | Save the search to a dashboard (Logs) |
 | `Ctrl+N` / `Ctrl+Shift+Delete` | New dashboard / delete the one on screen (asks first) |
-| `j` / `k`, `d` / `u`, `g g` / `G`, `PgDn` / `PgUp` | Scroll what shows: a dashboard, Manage, the dashboard editor, AWS, a runbook. In a log they move its cursor. `PgDn` and `PgUp` work from a text box too |
+| `j` / `k`, `d` / `u`, `g g` / `G`, `PgDn` / `PgUp` | Scroll what shows: a dashboard, Manage, the dashboard editor, AWS, a runbook. In a log they move its cursor, and a line taller than the pane scrolls to its end first. `PgDn` and `PgUp` work from a text box too |
 | `Ctrl+E` | Manage dashboards; on the other views, the DevOps settings |
 | `Alt+Y` / `Ctrl+N` / `Ctrl+Shift+O` | In Manage: new Prometheus dashboard, new log dashboard, open the folder |
 | `Ctrl+S` / `Ctrl+N` / `Esc` | In the dashboard editor: save, add a panel, cancel |
 | `Alt+N` / `Alt+O` | On a Prometheus dashboard: pick the time range, pick the auto refresh |
 | `Alt+,` / `Alt+.` / `Alt+Z` | Move back or forward by the range, zoom out |
 | `Alt+U` / `Shift+F5` | UTC or local time, reload the dashboard files |
+| `Enter` / `t` | In log lines: the trace of the line with the cursor, or a list of the traces found |
+| `s` / `*` | On Kubernetes: a list of the columns to sort by, or a list to star the row or its namespace |
+| `f` / `Shift+F` | On a Prometheus chart: show only one line of the legend, or add and remove one |
 | `Alt+X` | Open the pod in a tab |
+| `Alt+I` | In an open pod: the keys go to its details, and back to its log (`Esc` too). The part with the keys has a coloured line and name, and `j` / `k` and the other scroll keys move that part. The same in the tab of the pod |
+| `Tab` | A long form scrolls to the control that gets the keys: Manage, the dashboard editor, a log dashboard, the incidents (`tab_scroll.rs`) |
 | `Ctrl+O` | Open PagerDuty |
 | `Ctrl+Shift+L` | AWS sign-in |
 
@@ -229,5 +234,5 @@ Kubernetes overhaul (2026-12-20): kinds (deployments, services, ingresses, cron 
 - **Small windows (2026-12-23):** an incident's buttons take a second line, so its title is read whole. The pod pane's name and buttons do the same, and event times stay on one line. Test: `an_incidents_title_and_the_pod_panes_buttons_fit_the_smallest_window`.
 - **Menus with boxes (2026-12-24):** the Columns menu is still open after a tick, at the same line, so you can change several. Esc closes it. The web tab menu of a site's keys is a popover of boxes for the same reason. Tests: `space_hides_the_column_at_the_cursor_once_the_config_is_loaded`, `the_menu_with_a_sites_keys_is_still_open_after_a_tick`.
 - **Fetches only while open (2026-12-24):** checked for every view and page by `nothing_is_fetched_for_a_page_that_is_not_open`.
-- **Runbooks (2026-12-24, `features.runbooks`, off by default):** on the PagerDuty view, an incident that a file in `<config>/runbooks/` matches gets **Open runbook** (`Alt+V` on the selected one). The runbook shows in place of the list (`devops/runbooks.rs`): its text, with chart cells drawn as dashboard panels and logs and pods cells as log dashboard panels. Its cells run when it opens and on `F5`, and can only read. `Ctrl+PgUp/PgDn` goes to the others that match, `j` and `k` scroll, `Esc` goes back. A file with a mistake shows its error above the incidents. Acknowledge and Resolve do nothing while a runbook is open. Tests: `devops/runbooks_tests.rs`.
+- **Runbooks (2026-12-24, `features.runbooks`, off by default):** on the PagerDuty view, an incident that a file in `<config>/runbooks/` matches gets **Open runbook** (`Alt+V` on the selected one). The runbook shows in place of the list (`devops/runbooks.rs`): its text, with chart cells drawn as dashboard panels and logs and pods cells as log dashboard panels. Its cells run when it opens and on `F5`, and can only read. The header says when (`Read at 14:05`). Pod checks for the same namespace share one read. `Alt+V` says why when no runbook can open. `Ctrl+PgUp/PgDn` goes to the others that match, `j` and `k` scroll, `Esc` goes back. A file with a mistake shows its error above the incidents. Acknowledge and Resolve do nothing while a runbook is open. Tests: `devops/runbooks_tests.rs`.
 - **Runbook diagrams (2026-12-24):** a `diagram` cell is Mermaid with a check behind each part: `pods`, `prometheus` with a limit, or `alarm`. `devops/health.rs` turns the answers into green, red or grey, and adds a `style` line for each part to the source. Grey is for all that is not known. A line for each check says why. The checks are read with the other cells, and `alarm` follows the list of incidents. `g x` (`devops::PickLink`, also a **Links** button) lists the links and diagrams. The table of checks is in `docs/plans/runbooks.md`. Tests: `devops/health.rs`, `a_diagram_colours_each_part_by_its_check_and_no_check_is_never_green`, `a_diagram_has_a_flow_and_a_check_for_each_part_that_has_one`.

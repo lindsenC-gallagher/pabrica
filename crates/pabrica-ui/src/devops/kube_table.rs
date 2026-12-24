@@ -87,6 +87,14 @@ impl KubeTable {
         }
     }
 
+    /// What names a row, whether an item or a pod under one.
+    pub fn key(&self, ix: usize) -> Option<RowKey> {
+        Some(match self.row(ix)? {
+            RowRef::Item(r) => row_key(r),
+            RowRef::Pod(p) => (p.context.clone(), p.namespace.clone(), p.name.clone()),
+        })
+    }
+
     /// Whether a row has pods under it to show.
     pub fn expandable(&self, r: &KubeResource) -> bool {
         r.kind != KubeKind::Pods && !r.selector.is_empty()

@@ -14,6 +14,7 @@ use gpui_component::{ActiveTheme, Sizable, WindowExt as _, h_flex, v_flex};
 use pabrica_config::{MetricsDashboard, MetricsPanel, PanelKind, Paths};
 
 use super::DevopsPage;
+use crate::tab_scroll::tab_row;
 
 /// Which list a dashboard is in.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -840,7 +841,7 @@ impl DevopsPage {
                             this.confirm_delete(kind, p4.clone(), window, cx)
                         })),
                 );
-                list = list.child(row);
+                list = list.child(tab_row(id("row"), row, &scroll, &self.focus));
             }
         }
         v_flex()
@@ -851,7 +852,8 @@ impl DevopsPage {
             .px_3()
             .py_2()
             .gap_2()
-            .child(
+            .child(tab_row(
+                "manage-row-top",
                 h_flex()
                     .gap_2()
                     // The buttons go under the text in a narrow window.
@@ -895,7 +897,9 @@ impl DevopsPage {
                             .primary()
                             .on_click(cx.listener(|this, _, window, cx| this.toggle_manage(window, cx))),
                     ),
-            )
+                &scroll,
+                &self.focus,
+            ))
             .children(m.note.clone().map(|n| div().text_sm().child(n)))
             .child(list)
             .into_any_element()
@@ -921,82 +925,79 @@ impl DevopsPage {
             let id = |what: &str| SharedString::from(format!("editor-{what}-{i}"));
             let me = cx.entity().downgrade();
             let kind = p.kind;
-            panels = panels.child(
-                v_flex()
-                    .gap_1()
-                    .p_2()
-                    .rounded_md()
-                    .border_1()
-                    .border_color(theme.border)
-                    .child(
-                        h_flex()
-                            .gap_2()
-                            .child(div().flex_1().child(Input::new(&p.title).small()))
-                            .child(
-                                Button::new(id("kind"))
-                                    .label(format!("{kind:?}"))
-                                    .small()
-                                    .outline()
-                                    .dropdown_menu(move |mut menu, _, _| {
-                                        for k in [
-                                            PanelKind::Timeseries,
-                                            PanelKind::Stat,
-                                            PanelKind::Table,
-                                        ] {
-                                            let me = me.clone();
-                                            menu = menu.item(
-                                                PopupMenuItem::new(format!("{k:?}"))
-                                                    .checked(k == kind)
-                                                    .on_click(move |_, _, cx| {
-                                                        let _ = me.update(cx, |this, cx| {
-                                                            this.with_editor(cx, |e| {
-                                                                e.panels[i].kind = k
-                                                            })
-                                                        });
-                                                    }),
-                                            );
-                                        }
-                                        menu
-                                    }),
-                            )
-                            .child(div().w(px(110.)).child(Input::new(&p.unit).small()))
-                            .child(div().w(px(60.)).child(Input::new(&p.width).small()))
-                            .child(Button::new(id("up")).label("Up").small().ghost().on_click(
-                                cx.listener(move |this, _, _, cx| {
+            let card = v_flex()
+                .gap_1()
+                .p_2()
+                .rounded_md()
+                .border_1()
+                .border_color(theme.border)
+                .child(
+                    h_flex()
+                        .gap_2()
+                        .child(div().flex_1().child(Input::new(&p.title).small()))
+                        .child(
+                            Button::new(id("kind"))
+                                .label(format!("{kind:?}"))
+                                .small()
+                                .outline()
+                                .dropdown_menu(move |mut menu, _, _| {
+                                    for k in
+                                        [PanelKind::Timeseries, PanelKind::Stat, PanelKind::Table]
+                                    {
+                                        let me = me.clone();
+                                        menu = menu.item(
+                                            PopupMenuItem::new(format!("{k:?}"))
+                                                .checked(k == kind)
+                                                .on_click(move |_, _, cx| {
+                                                    let _ = me.update(cx, |this, cx| {
+                                                        this.with_editor(cx, |e| {
+                                                            e.panels[i].kind = k
+                                                        })
+                                                    });
+                                                }),
+                                        );
+                                    }
+                                    menu
+                                }),
+                        )
+                        .child(div().w(px(110.)).child(Input::new(&p.unit).small()))
+                        .child(div().w(px(60.)).child(Input::new(&p.width).small()))
+                        .child(Button::new(id("up")).label("Up").small().ghost().on_click(
+                            cx.listener(move |this, _, _, cx| {
+                                this.with_editor(cx, |e| {
+                                    if i > 0 {
+                                        e.panels.swap(i, i - 1)
+                                    }
+                                })
+                            }),
+                        ))
+                        .child(
+                            Button::new(id("down"))
+                                .label("Down")
+                                .small()
+                                .ghost()
+                                .on_click(cx.listener(move |this, _, _, cx| {
                                     this.with_editor(cx, |e| {
-                                        if i > 0 {
-                                            e.panels.swap(i, i - 1)
+                                        if i + 1 < count {
+                                            e.panels.swap(i, i + 1)
                                         }
                                     })
-                                }),
-                            ))
-                            .child(
-                                Button::new(id("down"))
-                                    .label("Down")
-                                    .small()
-                                    .ghost()
-                                    .on_click(cx.listener(move |this, _, _, cx| {
-                                        this.with_editor(cx, |e| {
-                                            if i + 1 < count {
-                                                e.panels.swap(i, i + 1)
-                                            }
-                                        })
-                                    })),
-                            )
-                            .child(
-                                Button::new(id("remove"))
-                                    .label("Remove")
-                                    .small()
-                                    .ghost()
-                                    .on_click(cx.listener(move |this, _, _, cx| {
-                                        this.with_editor(cx, |e| {
-                                            e.panels.remove(i);
-                                        })
-                                    })),
-                            ),
-                    )
-                    .child(Input::new(&p.query).small()),
-            );
+                                })),
+                        )
+                        .child(
+                            Button::new(id("remove"))
+                                .label("Remove")
+                                .small()
+                                .ghost()
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    this.with_editor(cx, |e| {
+                                        e.panels.remove(i);
+                                    })
+                                })),
+                        ),
+                )
+                .child(Input::new(&p.query).small());
+            panels = panels.child(tab_row(id("row"), card, scroll, &self.focus));
         }
         // Save and the error stay above the panels as they scroll.
         let fields = v_flex()
@@ -1006,22 +1007,29 @@ impl DevopsPage {
             .overflow_y_scroll()
             .track_scroll(scroll)
             .gap_2()
-            .child(
+            .child(tab_row(
+                "editor-row-title",
                 h_flex()
                     .gap_2()
                     .child(label("Title"))
                     .child(div().w(px(320.)).child(Input::new(&e.title).small())),
-            )
-            .child(
+                scroll,
+                &self.focus,
+            ))
+            .child(tab_row(
+                "editor-row-range",
                 h_flex()
                     .gap_2()
                     .child(label("Range"))
                     .child(div().w(px(100.)).child(Input::new(&e.range).small()))
                     .child(label("Refresh (s)"))
                     .child(div().w(px(100.)).child(Input::new(&e.refresh).small())),
-            )
+                scroll,
+                &self.focus,
+            ))
             .child(panels)
-            .child(
+            .child(tab_row(
+                "editor-row-add",
                 h_flex().child(
                     Button::new("editor-add")
                         .label("Add panel")
@@ -1030,7 +1038,9 @@ impl DevopsPage {
                         .outline()
                         .on_click(cx.listener(|this, _, window, cx| this.add_panel(window, cx))),
                 ),
-            );
+                scroll,
+                &self.focus,
+            ));
         v_flex()
             .size_full()
             .px_3()

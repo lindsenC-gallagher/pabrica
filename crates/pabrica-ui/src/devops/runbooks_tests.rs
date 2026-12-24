@@ -221,7 +221,11 @@ fn the_key_opens_the_runbook_of_the_incident_and_esc_goes_back() {
 fn a_diagram_colours_each_part_by_its_check_and_no_check_is_never_green() {
     on_books(&[("p.md", PARTS)], |page, seen, cx| {
         press("alt-down alt-v", cx);
-        assert_eq!(cells_of(seen), ["pods", "pods", "query"]);
+        assert_eq!(
+            cells_of(seen),
+            ["pods", "query"],
+            "one read of the namespace"
+        );
         assert!(cx.debug_bounds("runbook-diagram").is_some());
         page.read_with(cx, |p, cx| {
             let theme = cx.theme();
@@ -309,4 +313,35 @@ fn with_the_switch_off_nothing_shows() {
             assert!(cells(seen).is_empty());
         },
     );
+}
+
+/// Its header, and the reason the key gave.
+fn said(page: &Entity<DevopsPage>, cx: &mut VisualTestContext) -> (String, Option<String>) {
+    page.read_with(cx, |p, _| (p.read_at(), p.error.clone()))
+}
+
+#[test]
+fn a_runbook_says_when_its_checks_were_read() {
+    on_books(&[("p.md", PARTS)], |page, _, cx| {
+        press("alt-down alt-v", cx);
+        let old = chrono::Utc::now() - chrono::Duration::hours(3);
+        page.update(cx, |p, _| p.books.read_at = Some(old));
+        let was = said(page, cx).0;
+        let clock = old.with_timezone(&chrono::Local).format("%H:%M");
+        assert_eq!(was, format!(" Read at {clock}."));
+        press("f5", cx);
+        assert_ne!(said(page, cx).0, was, "F5 reads them again");
+    });
+}
+
+#[test]
+fn the_key_says_why_the_runbook_of_a_gone_incident_does_not_open() {
+    on_books(&[("b.md", BOOK_MD)], |page, _, cx| {
+        press("alt-down", cx);
+        page.update(cx, |p, _| p.incidents = Some(Ok(Vec::new())));
+        press("alt-v", cx);
+        assert_eq!(shown(page, cx), None);
+        let why = said(page, cx).1.unwrap();
+        assert!(why.contains("no longer in this list"), "{why}");
+    });
 }
