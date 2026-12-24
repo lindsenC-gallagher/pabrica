@@ -118,3 +118,41 @@ fn a_long_command_an_agent_asks_for_keeps_its_card_short() {
         assert!(b.size.height < px(140.), "{b:?}");
     });
 }
+
+/// The key of the Resume button stuck out of the card beside an open side panel.
+#[test]
+fn the_resume_button_is_inside_its_card_with_the_keys_on_it() {
+    big_stack(|| {
+        for style in super::answers::STYLES {
+            let mut state = FakeState::sample();
+            state.paused = true;
+            let dev = (state.tasks.iter_mut())
+                .find(|t| t.kind == pabrica_core::TaskKind::Develop)
+                .unwrap();
+            (dev.status, dev.session) = (pabrica_core::TaskStatus::Waiting, None);
+            let id = &dev.id.clone();
+            let mut app = gpui::TestAppContext::single();
+            let (ws, cx) = super::open_with(&mut app, state);
+            cx.update(|_, cx| keymap::apply(&Default::default(), style, cx));
+            cx.simulate_resize(size(px(1100.), px(700.)));
+            settle(cx);
+            let name = |what: &str, id: &pabrica_core::TaskId| -> &'static str {
+                format!("{what}-{id}").leak()
+            };
+            super::open_detail(&ws, EntityRef::Task(id.clone()), cx);
+            let board = ws.read_with(cx, |w, _| w.board.clone());
+            board.update_in(cx, |b, window, cx| {
+                b.select_entity(&EntityRef::Task(id.clone()), cx);
+                window.focus(&gpui::Focusable::focus_handle(b, cx), cx);
+            });
+            settle(cx);
+            assert!(
+                cx.debug_bounds("card-key").is_some(),
+                "the card has the keys"
+            );
+            let card = cx.debug_bounds(name("card", id)).unwrap();
+            let resume = cx.debug_bounds(name("resume", id)).unwrap();
+            assert!(resume.right() <= card.right(), "{resume:?} in {card:?}");
+        }
+    });
+}

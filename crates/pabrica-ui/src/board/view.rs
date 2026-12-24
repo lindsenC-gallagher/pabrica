@@ -1491,8 +1491,12 @@ fn card(
                             let id = id.clone();
                             move || format!("resume-{}", id.0)
                         })
-                        .label("Resume")
-                        .when(keyed, |b| b.child(crate::keymap::key_hint("Alt+E")))
+                        // The word and the key do not fit side by side on a narrow card.
+                        .when(!keyed, |b| b.label("Resume"))
+                        .when(keyed, |b| {
+                            b.icon(gpui_component::IconName::Play)
+                                .child(crate::keymap::key_hint("Alt+E"))
+                        })
                         .xsmall()
                         .ghost()
                         .tooltip("Resume the queue")
