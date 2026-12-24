@@ -17,6 +17,7 @@ use gpui_component::notification::Notification;
 use gpui_component::{ActiveTheme as _, Sizable as _, WindowExt as _, h_flex, v_flex};
 
 use crate::ask;
+use crate::detail::files::path_of;
 use crate::keymap::{ActiveKeys, ShowUnsaved, display_keys, key_hint};
 use crate::recovery::{Lost, shown};
 use crate::unsaved::{drop_stray, strays};
@@ -56,9 +57,10 @@ fn bind(cx: &mut App) {
 /// The bar under the top bar, while there is such text I have not looked at.
 #[derive(Default)]
 pub struct StrayBar {
-    names: Vec<String>,
+    /// The whole name of each, and the short one the bar shows.
+    names: Vec<(String, String)>,
     /// The names when I last opened the list: only new ones bring the bar back.
-    looked: Vec<String>,
+    looked: Vec<(String, String)>,
     _look: Option<Task<()>>,
 }
 
@@ -81,7 +83,8 @@ impl StrayBar {
     }
 
     fn look(&mut self, cx: &mut Context<Self>) {
-        let names: Vec<String> = strays(cx).iter().map(shown).collect();
+        let both = |l: &Lost| (shown(l), short(l));
+        let names: Vec<_> = strays(cx).iter().map(both).collect();
         if names != self.names {
             self.looked.retain(|n| names.contains(n));
             self.names = names;
@@ -98,16 +101,23 @@ impl StrayBar {
     }
 }
 
-/// The file and its folder: the start of a long path would leave no room for them in the bar.
-fn short(name: &str) -> String {
-    let parts: Vec<_> = name.split(['/', '\\']).collect();
-    parts[parts.len().saturating_sub(2)..].join("/")
+/// Its file and folder: the start of a long path would leave no room for them in the bar.
+fn short(l: &Lost) -> String {
+    let all = shown(l);
+    let Some(path) = path_of(l) else { return all };
+    let path = path.to_string_lossy().into_owned();
+    let parts: Vec<_> = path.split(['/', '\\']).collect();
+    let end = parts[parts.len().saturating_sub(2)..].join("/");
+    match all.strip_prefix(&path) {
+        Some(row) => format!("{end}{row}"),
+        None => all,
+    }
 }
 
 impl Render for StrayBar {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let new = self.names.iter().filter(|n| !self.looked.contains(n));
-        let new: Vec<_> = new.map(|n| short(n)).collect();
+        let new: Vec<_> = new.map(|(_, short)| short.clone()).collect();
         if new.is_empty() {
             return div().into_any_element();
         }
@@ -328,10 +338,23 @@ impl Render for StrayList {
 
 #[cfg(test)]
 mod tests {
+    use super::*;
+
     #[test]
     fn the_bar_names_the_file_of_a_long_path() {
-        let long = "C:/Users/me/AppData/Local/pabrica\\worktrees\\doors/row-a/src/doors.rs";
-        assert_eq!(super::short(long), "src/doors.rs");
-        assert_eq!(super::short("notes.md"), "notes.md");
+        let path = "C:/Users/me/AppData/Local/pabrica\\worktrees\\doors/row-a/src/doors.rs";
+        let row = serde_json::json!((path, "row_a", "R1 Read/write doors"));
+        let of = |kind: &str, name: String| {
+            short(&Lost {
+                kind: kind.into(),
+                name,
+                text: String::new(),
+                base: None,
+            })
+        };
+        // The row's title has a slash of its own.
+        let want = "src/doors.rs in R1 Read/write doors";
+        assert_eq!(of(crate::detail::files::ROW_KIND, row.to_string()), want);
+        assert_eq!(of("rest", "a/b/c.http".into()), "a/b/c.http");
     }
 }
