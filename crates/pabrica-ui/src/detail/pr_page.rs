@@ -1,6 +1,7 @@
 //! The PR tab's GitHub-style parts: the header (title, number, state pill, branches), the
 //! Conversation timeline and the merge box with its checks summary.
 
+use super::caret::words;
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
     AnyElement, Context, Div, Hsla, InteractiveElement, IntoElement, ParentElement,
@@ -175,7 +176,7 @@ pub(super) fn header(snap: &PrSnapshot, d: Option<&PrDetail>, cx: &Context<Detai
         .text_xs()
         .font_weight(gpui::FontWeight::SEMIBOLD)
         .text_color(gpui::white())
-        .child(pill_label(state));
+        .child(words(pill_label(state)));
     let author = d.map_or("Someone", |d| d.author.as_str());
     let mut out = v_flex()
         .gap_1()
@@ -185,11 +186,16 @@ pub(super) fn header(snap: &PrSnapshot, d: Option<&PrDetail>, cx: &Context<Detai
         .child(
             div()
                 .text_xl()
-                .child(div().min_w_0().max_w_full().child(snap.title.clone()))
+                .child(
+                    div()
+                        .min_w_0()
+                        .max_w_full()
+                        .child(words(snap.title.clone())),
+                )
                 .child(
                     div()
                         .text_color(theme.muted_foreground)
-                        .child(format!(" #{}", snap.pr.number)),
+                        .child(words(format!(" #{}", snap.pr.number))),
                 )
                 .flex()
                 .flex_wrap()
@@ -208,7 +214,7 @@ pub(super) fn header(snap: &PrSnapshot, d: Option<&PrDetail>, cx: &Context<Detai
                         .max_w_full()
                         .text_sm()
                         .text_color(theme.muted_foreground)
-                        .child(branch_line(author, snap)),
+                        .child(words(branch_line(author, snap))),
                 ),
         );
     let Some(d) = d else {
@@ -218,7 +224,7 @@ pub(super) fn header(snap: &PrSnapshot, d: Option<&PrDetail>, cx: &Context<Detai
         div()
             .text_xs()
             .text_color(theme.muted_foreground)
-            .child(counts_line(d)),
+            .child(words(counts_line(d))),
     );
     let teams = d.team_reviewers.clone().unwrap_or_default();
     if !d.labels.is_empty() || !teams.is_empty() {
@@ -233,7 +239,7 @@ pub(super) fn header(snap: &PrSnapshot, d: Option<&PrDetail>, cx: &Context<Detai
                     .max_w_full()
                     .text_xs()
                     .text_color(theme.muted_foreground)
-                    .child(format!("Review requested from {}", teams.join(", "))),
+                    .child(words(format!("Review requested from {}", teams.join(", ")))),
             );
         }
         out = out.child(meta);
@@ -272,7 +278,7 @@ pub(super) fn timeline(
                     div()
                         .flex_none()
                         .text_color(theme.muted_foreground)
-                        .child("opened this pull request"),
+                        .child(words("opened this pull request")),
                 ),
         )
         .child(div().p_2().child(markdown_with(
@@ -317,7 +323,7 @@ fn box_line(id: &'static str, state: CheckRollup, text: String, cx: &Context<Det
                 .text_color(color)
                 .child(mark(state)),
         )
-        .child(div().min_w_0().text_sm().child(text))
+        .child(div().min_w_0().text_sm().child(words(text)))
 }
 
 /// The merge box: review state, the checks summary with each check, and whether it can merge.
@@ -334,7 +340,7 @@ pub(super) fn merge_box(d: &PrDetail, cx: &Context<DetailPane>) -> Div {
                 .min_w_0()
                 .text_xs()
                 .text_color(theme.muted_foreground)
-                .child(counts),
+                .child(words(counts)),
         ),
     );
     for (i, c) in d.checks.iter().enumerate() {
@@ -360,7 +366,7 @@ pub(super) fn merge_box(d: &PrDetail, cx: &Context<DetailPane>) -> Div {
                         .text_color(rollup_color(c.state, cx))
                         .child(mark(c.state)),
                 )
-                .child(div().min_w_0().text_sm().child(c.name.clone()))
+                .child(div().min_w_0().text_sm().child(words(c.name.clone())))
                 .children(c.summary.clone().map(|s| {
                     one_line(s)
                         .flex_1()

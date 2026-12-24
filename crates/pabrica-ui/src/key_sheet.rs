@@ -10,8 +10,10 @@ use gpui::{
 use gpui_component::kbd::Kbd;
 use gpui_component::{ActiveTheme, WindowExt, h_flex, v_flex};
 
+use crate::detail::caret::{Motion, TextCursor, on_motions, words};
 use crate::keymap::{ActiveKeys, SHORTCUTS, VIM_SHORTCUTS, display_keys};
 use crate::leader;
+use crate::reading_cursor::Move;
 
 gpui::actions!(
     key_sheet,
@@ -117,6 +119,8 @@ impl Global for Bound {}
 pub struct KeySheet {
     focus: FocusHandle,
     pub(crate) scroll: ScrollHandle,
+    /// The character cursor, in vim style.
+    pub(crate) chars: TextCursor,
     /// Each column.s top at the last paint, by window y, for `}` and `{`.
     tops: std::rc::Rc<std::cell::RefCell<Vec<gpui::Pixels>>>,
 }
@@ -146,6 +150,7 @@ pub fn open(window: &mut Window, cx: &mut App) -> gpui::Entity<KeySheet> {
     let view: gpui::Entity<KeySheet> = cx.new(|cx| KeySheet {
         focus: cx.focus_handle(),
         scroll: ScrollHandle::new(),
+        chars: Default::default(),
         tops: Default::default(),
     });
     let focus = view.read(cx).focus.clone();
@@ -166,6 +171,15 @@ pub fn open(window: &mut Window, cx: &mut App) -> gpui::Entity<KeySheet> {
 }
 
 impl KeySheet {
+    /// Moves the character cursor by `m`; where there is none, scrolls by `dy`.
+    fn go(&mut self, m: Move, dy: f32, window: &Window, cx: &mut Context<Self>) {
+        if self.chars.read(m, window.line_height(), &self.scroll, cx) {
+            cx.notify();
+        } else {
+            self.scroll_by(dy, cx);
+        }
+    }
+
     fn scroll_by(&mut self, dy: f32, cx: &mut Context<Self>) {
         let max = f32::from(self.scroll.max_offset().y);
         let y = (f32::from(self.scroll.offset().y) - dy).clamp(-max, 0.0);
@@ -174,7 +188,7 @@ impl KeySheet {
     }
 
     /// `}` and `{`: the next row of columns to the top, or back to this one.s.
-    fn jump(&mut self, forward: bool, _: &mut Window, cx: &mut Context<Self>) {
+    fn jump(&mut self, forward: bool, window: &mut Window, cx: &mut Context<Self>) {
         let view_top = -f32::from(self.scroll.offset().y);
         let origin = self.scroll.bounds().origin.y + self.scroll.offset().y;
         let ys: Vec<f32> = (self.tops.borrow().iter())
@@ -182,7 +196,7 @@ impl KeySheet {
             .collect();
         let at = view_top + if forward { 1.0 } else { -1.0 };
         if let Some(y) = crate::reading_cursor::section_jump(&ys, at, forward) {
-            self.scroll_by(y - view_top, cx);
+            self.go(Move::To(y), y - view_top, window, cx);
         }
     }
 
@@ -208,7 +222,7 @@ fn column(title: &str, lines: Vec<(String, String)>, sheet: &KeySheet, cx: &App)
                 .pb_1()
                 .text_sm()
                 .text_color(muted)
-                .child(title.to_owned()),
+                .child(words(title.to_owned())),
         );
     for (help, keys) in lines {
         col = col.child(
@@ -216,7 +230,7 @@ fn column(title: &str, lines: Vec<(String, String)>, sheet: &KeySheet, cx: &App)
                 .justify_between()
                 .gap_4()
                 .text_sm()
-                .child(div().flex_1().min_w_0().child(help))
+                .child(div().flex_1().min_w_0().child(words(help)))
                 .child(Kbd::label(keys)),
         );
     }
@@ -224,8 +238,9 @@ fn column(title: &str, lines: Vec<(String, String)>, sheet: &KeySheet, cx: &App)
 }
 
 impl Render for KeySheet {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let keys = ActiveKeys::get(cx);
+        self.chars.begin(cx);
         self.tops.borrow_mut().clear();
         let vim = if keys.vim() { VIM_SHORTCUTS } else { &[] };
         let all: Vec<_> = SHORTCUTS.iter().chain(vim).collect();
@@ -257,21 +272,40 @@ impl Render for KeySheet {
         }
         let web = WEB.iter().map(|(k, h)| ((*h).to_owned(), (*k).to_owned()));
         cols = cols.child(column("Web page (vim keys on)", web.collect(), self, cx));
-        div()
-            .id("key-sheet")
+        self.chars.end(self.focus.is_focused(window), cx);
+        let this = cx.entity().downgrade();
+        let motion = move |m: Motion, _: &mut Window, cx: &mut App| {
+            let _ = this.update(cx, |s, cx| {
+                s.chars.go(m, &s.scroll, cx);
+                cx.notify();
+            });
+        };
+        on_motions(div().id("key-sheet"), motion)
             .key_context(CONTEXT)
             .track_focus(&self.focus)
             .size_full()
             .overflow_y_scroll()
             .track_scroll(&self.scroll)
-            .on_action(cx.listener(|s, _: &Down, _, cx| s.scroll_by(LINE, cx)))
-            .on_action(cx.listener(|s, _: &Up, _, cx| s.scroll_by(-LINE, cx)))
-            .on_action(cx.listener(|s, _: &HalfDown, _, cx| s.scroll_by(s.half(), cx)))
-            .on_action(cx.listener(|s, _: &HalfUp, _, cx| s.scroll_by(-s.half(), cx)))
-            .on_action(cx.listener(|s, _: &PageDown, _, cx| s.scroll_by(s.half() * 2., cx)))
-            .on_action(cx.listener(|s, _: &PageUp, _, cx| s.scroll_by(-s.half() * 2., cx)))
-            .on_action(cx.listener(|s, _: &Top, _, cx| s.scroll_by(f32::MIN, cx)))
-            .on_action(cx.listener(|s, _: &Bottom, _, cx| s.scroll_by(f32::MAX, cx)))
+            .on_action(cx.listener(|s, _: &Down, w, cx| s.go(Move::Lines(1.), LINE, w, cx)))
+            .on_action(cx.listener(|s, _: &Up, w, cx| s.go(Move::Lines(-1.), -LINE, w, cx)))
+            .on_action(cx.listener(|s, _: &HalfDown, w, cx| {
+                let half = s.half();
+                s.go(Move::HalfPages(1.), half, w, cx)
+            }))
+            .on_action(cx.listener(|s, _: &HalfUp, w, cx| {
+                let half = s.half();
+                s.go(Move::HalfPages(-1.), -half, w, cx)
+            }))
+            .on_action(cx.listener(|s, _: &PageDown, w, cx| {
+                let half = s.half();
+                s.go(Move::HalfPages(2.), half * 2., w, cx)
+            }))
+            .on_action(cx.listener(|s, _: &PageUp, w, cx| {
+                let half = s.half();
+                s.go(Move::HalfPages(-2.), -half * 2., w, cx)
+            }))
+            .on_action(cx.listener(|s, _: &Top, w, cx| s.go(Move::Top, f32::MIN, w, cx)))
+            .on_action(cx.listener(|s, _: &Bottom, w, cx| s.go(Move::Bottom, f32::MAX, w, cx)))
             .on_action(
                 cx.listener(|s, _: &crate::reading_cursor::NextSection, w, cx| s.jump(true, w, cx)),
             )

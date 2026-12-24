@@ -72,6 +72,12 @@ impl Sidebar {
         cx.notify();
     }
 
+    /// Where the pins and the recent items show.
+    #[cfg(test)]
+    pub(crate) fn recent_view(&self) -> gpui::Bounds<gpui::Pixels> {
+        self.recent_scroll.bounds()
+    }
+
     /// Alt+K / Alt+J: moves the pin under the cursor up or down, as dragging it does.
     pub(super) fn move_pin_by(&mut self, by: isize, cx: &mut Context<Self>) {
         let shown = self.shown_pins().len();

@@ -2068,6 +2068,7 @@ impl Render for FilesView {
         }
         let body = match (&self.editor, &self.note) {
             (Some(state), _) => {
+                let block = self.vim_holds_keys().then(|| vim_editor::block(state));
                 let main = self.render_diff(cx).unwrap_or_else(|| {
                     Editor::new(state)
                         .readonly(self.read_only() || self.vim_holds_keys())
@@ -2095,6 +2096,7 @@ impl Render for FilesView {
                                 None => d,
                             })
                             .child(main)
+                            .children(block)
                             .children(sticky),
                     )
                     .children(minimap)

@@ -1,5 +1,6 @@
 //! The verify matrix on a task or row: environments down, screen sizes across, one verdict per cell.
 
+use super::caret::words;
 use gpui::{
     AnyElement, Context, Hsla, InteractiveElement, IntoElement, ParentElement, SharedString,
     StatefulInteractiveElement, Styled, div, px,
@@ -33,9 +34,9 @@ pub(super) fn matrix_view(
     let (pass, fail, blocked) = m.counts();
     let mut head = h_flex()
         .gap_1()
-        .child(div().w(px(NAME_W)).text_xs().child("Environment"));
+        .child(div().w(px(NAME_W)).text_xs().child(words("Environment")));
     for v in &m.viewports {
-        head = head.child(div().w(px(CELL_W)).text_xs().child(v.clone()));
+        head = head.child(div().w(px(CELL_W)).text_xs().child(words(v.clone())));
     }
     let mut table = v_flex()
         .gap_1()
@@ -43,14 +44,16 @@ pub(super) fn matrix_view(
             div()
                 .text_xs()
                 .text_color(theme.muted_foreground)
-                .child(format!("{pass} pass · {fail} fail · {blocked} blocked")),
+                .child(words(format!(
+                    "{pass} pass · {fail} fail · {blocked} blocked"
+                ))),
         )
         .child(head.text_color(theme.muted_foreground));
     for (e, env) in m.environments.iter().enumerate() {
         let mut line = h_flex()
             .gap_1()
             .items_start()
-            .child(div().w(px(NAME_W)).text_sm().child(env.clone()));
+            .child(div().w(px(NAME_W)).text_sm().child(words(env.clone())));
         for v in 0..m.viewports.len() {
             let cell = div()
                 .id(SharedString::from(format!("{id}-verify-{e}-{v}")))
@@ -63,17 +66,17 @@ pub(super) fn matrix_view(
                     .border_color(theme.border)
                     .text_xs()
                     .text_color(theme.muted_foreground)
-                    .child("not run"),
+                    .child(words("not run")),
                 Some(c) => {
                     let col = colour(c.verdict);
                     let mut cell = cell.border_color(col).child(
                         div()
                             .text_xs()
                             .text_color(col)
-                            .child(c.verdict.label().to_uppercase()),
+                            .child(words(c.verdict.label().to_uppercase())),
                     );
                     if !c.note.trim().is_empty() {
-                        cell = cell.child(div().text_xs().child(c.note.clone()));
+                        cell = cell.child(div().text_xs().child(words(c.note.clone())));
                     }
                     match c.screenshot.clone() {
                         Some(path) => cell

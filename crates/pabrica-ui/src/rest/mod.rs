@@ -1959,6 +1959,9 @@ impl Render for RestPage {
         self.cursor = self.cursor.min(self.items().len() - 1);
         let toolbar = self.toolbar(cx);
         let files = self.file_list(window, cx);
+        let block = (self.open.as_ref())
+            .filter(|_| vim_editor::holds_keys(self.vim.as_ref()))
+            .map(|o| vim_editor::block(&o.editor));
         let editor: gpui::AnyElement = match &self.open {
             Some(o) => {
                 let editor = Editor::new(&o.editor)
@@ -2117,6 +2120,7 @@ impl Render for RestPage {
                                     false => EDITOR_CONTEXT,
                                 })
                                 .child(editor)
+                                .children(block)
                                 .child(crate::theme::focus_ring(ring(Pane::Editor), cx)),
                         )
                         .child(status)

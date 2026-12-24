@@ -17,11 +17,13 @@ fn draw(cx: &mut VisualTestContext) {
 /// round a text box, or the letter under the caret of a reading pane.
 pub fn cursor(cx: &mut VisualTestContext) -> Result<Bounds<ScaledPixels>, String> {
     let (fill, edge) = cx.update(|_, cx| crate::theme::cursor_colors(true, cx));
+    let (block, _) = cx.update(|_, cx| crate::detail::caret::block_colors(true, cx));
     let quads = cx.update(|window, _| window.painted_quads());
     let mut found: Vec<_> = (quads.iter())
         .filter(|q| {
             q.background == fill.into()
-                || q.background == edge.opacity(0.5).into()
+                // Not a tooltip, which has the same colours.
+                || (q.background == block.into() && q.bounds.size.width < ScaledPixels::from(80.))
                 || (q.border_color == edge && q.border_widths.top > ScaledPixels::from(3.))
         })
         .collect();
@@ -40,7 +42,9 @@ pub fn cursor(cx: &mut VisualTestContext) -> Result<Bounds<ScaledPixels>, String
         many => Err(format!(
             "{} cursors are drawn: {:?}",
             many.len(),
-            many[1].bounds
+            many.iter()
+                .map(|q| (q.bounds, q.background.as_solid()))
+                .collect::<Vec<_>>()
         )),
     }
 }

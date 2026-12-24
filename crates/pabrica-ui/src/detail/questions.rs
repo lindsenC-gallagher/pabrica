@@ -1,5 +1,6 @@
 //! Several questions from one agent, each answered in its own box (T76).
 
+use super::caret::words;
 use gpui::{AppContext, Context, Entity, ParentElement, Styled, Window, div, px};
 use gpui_component::button::{Button, ButtonVariants};
 use gpui_component::input::{Textarea, TextareaState};
@@ -113,7 +114,7 @@ pub(super) fn form(
                     div()
                         .text_xs()
                         .text_color(theme.muted_foreground)
-                        .child(format!("Question {} of {}", n + 1, items.len())),
+                        .child(words(format!("Question {} of {}", n + 1, items.len()))),
                 )
                 .child(super::views::markdown(
                     pane,

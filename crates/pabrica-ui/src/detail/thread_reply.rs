@@ -2,6 +2,7 @@
 //! Post reply and Discard (the reply rule, security review 2.2); only a thread of bots alone
 //! posts on Post. Posting goes through `pr.reply`, which only the app window may send.
 
+use super::caret::words;
 use gpui::{
     AnyElement, AppContext as _, Context, Entity, IntoElement, ParentElement, Styled, Window, div,
     prelude::FluentBuilder as _, px,
@@ -267,7 +268,7 @@ pub(super) fn reply_area(
         div()
             .text_xs()
             .text_color(theme.danger)
-            .child(format!("Could not post: {e}"))
+            .child(words(format!("Could not post: {e}")))
     });
     if let Some(draft) = &r.draft {
         return v_flex()
@@ -282,7 +283,7 @@ pub(super) fn reply_area(
                 div()
                     .text_xs()
                     .text_color(theme.muted_foreground)
-                    .child("Your reply, not posted yet. It posts as you."),
+                    .child(words("Your reply, not posted yet. It posts as you.")),
             )
             .child(markdown(pane, format!("th-reply-draft-{i}"), draft, cx))
             .children(error)
@@ -293,7 +294,7 @@ pub(super) fn reply_area(
                     .child(
                         Button::new(("th-reply-discard", i))
                             .label("Discard")
-                            .child(crate::keymap::key_hint("B"))
+                            .child(super::back_hint(cx))
                             .small()
                             .ghost()
                             .on_click(cx.listener(|p, _, _, cx| p.discard_thread_reply(cx))),

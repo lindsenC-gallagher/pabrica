@@ -47,6 +47,27 @@ impl Workspace {
                         panel::update(cx, |p| p.resize(side, w, window_w));
                         window.refresh();
                     }
+                    // `size:1100x700` sizes the window, `keymap:vim` and `theme:light` its look.
+                    Some(("size", wh)) => {
+                        let (w, h) = wh.split_once('x').unwrap_or(("1400", "860"));
+                        let px = |v: &str| gpui::px(v.parse().unwrap_or(900.0));
+                        window.resize(gpui::size(px(w), px(h)));
+                    }
+                    Some(("keymap", style)) => {
+                        let vim = style == "vim";
+                        let style = match vim {
+                            true => crate::keymap::KeymapStyle::Vim,
+                            false => crate::keymap::KeymapStyle::Default,
+                        };
+                        crate::keymap::apply(&Default::default(), style, cx);
+                    }
+                    Some(("theme", name)) => {
+                        let look = match name {
+                            "light" => pabrica_core::Appearance::Light,
+                            _ => pabrica_core::Appearance::Dark,
+                        };
+                        crate::theme::apply_theme(&crate::theme::builtin(look), cx);
+                    }
                     Some(("web", url)) => crate::webview::open_here(url, cx),
                     // `keys:i { {` presses keys inside this window only; no real input.
                     Some(("keys", keys)) => {

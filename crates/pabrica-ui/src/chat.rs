@@ -6,7 +6,7 @@
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
     AppContext, ClickEvent, Context, Entity, EventEmitter, FocusHandle, Focusable,
-    InteractiveElement, IntoElement, ParentElement, Render, ScrollHandle, SharedString,
+    InteractiveElement, IntoElement, ParentElement, Pixels, Render, ScrollHandle, SharedString,
     StatefulInteractiveElement, Styled, Subscription, Task, Window, div, px,
 };
 use gpui_component::button::{Button, ButtonVariants};
@@ -24,7 +24,9 @@ use pabrica_core::{
 };
 use serde_json::Value;
 
+use crate::detail::caret::{Motion, TextCursor, on_motions, words};
 use crate::detail::one_line;
+use crate::reading_cursor::Move;
 
 /// What Copy puts on the clipboard for a message: its text, or none for notices and tool-only turns.
 fn copy_text(m: &ChatMessage) -> Option<String> {
@@ -527,6 +529,12 @@ pub struct ChatPanel {
     scroll: ScrollHandle,
     /// The keyboard cursor: an index into `stops`, the panel's parts top to bottom.
     stop: usize,
+    /// The character cursor in the messages, in vim style.
+    pub(crate) chars: TextCursor,
+    /// Where each message's texts start and end among the texts drawn.
+    texts: Vec<std::ops::Range<usize>>,
+    /// The message the cursor goes to once its text has painted, and if on its last line.
+    landing: Option<(usize, bool)>,
     /// The panel itself has the keys, so the cursor shows.
     keyed: bool,
     focus: FocusHandle,
@@ -593,7 +601,9 @@ impl ChatPanel {
 
     /// Whether the cursor shows on `stop`.
     fn here(&self, stop: &Stop) -> bool {
-        self.keyed && self.at().as_ref() == Some(stop)
+        // In the text of a message the character cursor shows instead.
+        let read = matches!(stop, Stop::Message(i) | Stop::Tool(i, _) if self.has_text(*i));
+        self.keyed && !read && self.at().as_ref() == Some(stop)
     }
 
     /// `el` in the keyboard cursor's frame while the cursor is on `stop`.
@@ -603,9 +613,107 @@ impl ChatPanel {
             .map(|d| crate::theme::keyboard_cursor(d, self.here(&stop), true, cx))
             .child(el)
     }
-    /// `j`/`k` and the jumps: step through the stops, and keep a message's stop in view.
-    fn step(&mut self, m: crate::reading_cursor::Move, _: &mut Context<Self>) {
-        use crate::reading_cursor::Move;
+    /// The message the character cursor is in.
+    fn message_at_cursor(&self) -> Option<usize> {
+        let at = self.chars.place()?;
+        self.texts.iter().position(|r| r.contains(&at))
+    }
+
+    /// The message whose text the keys read now: in vim style, with the cursor on it.
+    fn reading(&self) -> Option<usize> {
+        match self.at() {
+            Some(Stop::Message(i) | Stop::Tool(i, _)) => Some(i).filter(|i| self.has_text(*i)),
+            _ => None,
+        }
+    }
+
+    fn has_text(&self, message: usize) -> bool {
+        self.texts.get(message).is_some_and(|r| !r.is_empty())
+    }
+
+    /// The stop follows the character cursor.
+    fn follow(&mut self) {
+        if let Some(i) = self.message_at_cursor() {
+            let all = stops(&self.convo.messages);
+            let at = all.iter().position(|s| *s == Stop::Message(i));
+            self.stop = at.unwrap_or(self.stop);
+        }
+    }
+
+    /// `h`, `l`, `w`, `b`, `e`, `0` and `$` in the messages.
+    fn motion(&mut self, m: Motion, cx: &mut Context<Self>) {
+        if self.reading().is_some() && self.chars.go(m, &self.scroll, cx) {
+            self.follow();
+            cx.notify();
+        }
+    }
+
+    /// `j`, `k` and the pages in the text of message `i`. False when the next stop is no text: a
+    /// link, or the box above the first message.
+    fn read(&mut self, i: usize, m: Move, line: Pixels, cx: &mut Context<Self>) -> bool {
+        let moved = match m {
+            Move::Lines(n) => {
+                let (was, off) = (self.chars.at.clone(), self.scroll.offset());
+                let to = if n > 0. { Motion::Down } else { Motion::Up };
+                let went = self.chars.go(to, &self.scroll, cx);
+                let there = self.message_at_cursor().unwrap_or(i);
+                let above = i.min(there);
+                let all = stops(&self.convo.messages);
+                let link = |s: &Stop| matches!(s, Stop::Link(k, _) if *k == above);
+                if went && there != i && all.iter().any(link) {
+                    self.chars.at = was;
+                    self.scroll.set_offset(off);
+                    return false;
+                }
+                went
+            }
+            Move::HalfPages(_) => self.chars.read(m, line, &self.scroll, cx),
+            _ => false,
+        };
+        if moved {
+            self.follow();
+        }
+        moved
+    }
+
+    /// `j`/`k` and the jumps: step through the stops, and keep a message's stop in view. In vim
+    /// style a message is read line by line.
+    fn step(&mut self, m: Move, line: Pixels, cx: &mut Context<Self>) {
+        if let Some(i) = self.reading()
+            && self.read(i, m, line, cx)
+        {
+            return;
+        }
+        let (was, from) = (self.at(), self.stop);
+        self.step_stop(m);
+        // A tool line is part of the text of its message.
+        while matches!(self.at(), Some(Stop::Tool(i, _)) if self.has_text(i)) {
+            let now = self.stop;
+            self.step_stop(Move::Lines(if now > from { 1. } else { -1. }));
+            if self.stop == now {
+                self.stop = from;
+            }
+        }
+        if let Some(i) = self
+            .reading()
+            .filter(|_| self.at() != was || m == Move::Bottom)
+        {
+            // From below, on its last line.
+            let last = self.stop < from || m == Move::Bottom;
+            self.land(i, last, cx);
+        }
+    }
+
+    /// Puts the character cursor in message `i`, once its text has painted.
+    fn land(&mut self, i: usize, last: bool, cx: &mut Context<Self>) {
+        let texts = self.texts[i].clone();
+        if !self.chars.put(texts, last, &self.scroll, cx) {
+            self.landing = Some((i, last));
+            self.scroll.scroll_to_item(i);
+        }
+    }
+
+    fn step_stop(&mut self, m: Move) {
         let last = stops(&self.convo.messages).len().saturating_sub(1);
         let by = |n: f32, s: usize| (s as isize + n.signum() as isize).clamp(0, last as isize);
         self.stop = match m {
@@ -616,7 +724,9 @@ impl ChatPanel {
             Move::Top => 0,
             Move::Bottom | Move::To(_) => last,
         };
-        if let Some(Stop::Message(i) | Stop::Tool(i, _) | Stop::Link(i, _)) = self.at() {
+        if let Some(Stop::Message(i) | Stop::Tool(i, _) | Stop::Link(i, _)) = self.at()
+            && !self.has_text(i)
+        {
             self.scroll.scroll_to_item(i);
         }
     }
@@ -688,14 +798,15 @@ impl ChatPanel {
                 gpui::KeyBinding::new("g x", PickLink, Some("ChatPanel && !Input")),
                 gpui::KeyBinding::new("ctrl-enter", OpenLinkOutside, Some("ChatPanel && !Input")),
                 gpui::KeyBinding::new("m", NextModel, Some("ChatPanel && !Input")),
-                gpui::KeyBinding::new("e", NextEffort, Some("ChatPanel && !Input")),
+                // Not `e`, `w` or `b`: vim's word keys move the cursor in the messages.
+                gpui::KeyBinding::new("alt-e", NextEffort, Some("ChatPanel && !Input")),
                 gpui::KeyBinding::new("/", SearchChats, Some("ChatPanel && !Input")),
                 // They work while you type too, so never a plain letter.
                 gpui::KeyBinding::new("alt-y", AllowCall, Some("ChatPanel")),
                 gpui::KeyBinding::new("alt-n", DenyCall, Some("ChatPanel")),
                 gpui::KeyBinding::new("alt-a", PostDraft, Some("ChatPanel && !Input")),
-                gpui::KeyBinding::new("w", PlainWords, Some("ChatPanel && !Input")),
-                gpui::KeyBinding::new("b", RejectDraft, Some("ChatPanel && !Input")),
+                gpui::KeyBinding::new("alt-u", PlainWords, Some("ChatPanel && !Input")),
+                gpui::KeyBinding::new("alt-r", RejectDraft, Some("ChatPanel && !Input")),
                 gpui::KeyBinding::new("y", CopyMessage, Some("ChatPanel && !Input")),
                 gpui::KeyBinding::new("c", ToggleContext, Some("ChatPanel && !Input")),
             ]);
@@ -754,6 +865,9 @@ impl ChatPanel {
             input,
             scroll: ScrollHandle::new(),
             stop: 0,
+            chars: Default::default(),
+            texts: Vec::new(),
+            landing: None,
             keyed: false,
             focus: cx.focus_handle(),
             _subs: subs,
@@ -1352,7 +1466,7 @@ impl ChatPanel {
                         .text_xs()
                         .italic()
                         .text_color(theme.muted_foreground)
-                        .child(m.text_md.clone()),
+                        .child(words(m.text_md.clone())),
                 )
                 .into_any_element();
         }
@@ -1391,7 +1505,7 @@ impl ChatPanel {
                                 .rounded_xl()
                                 .bg(theme.muted)
                                 .text_sm()
-                                .child(m.text_md.clone()),
+                                .child(words(m.text_md.clone())),
                         )
                         .context_menu(move |menu, _, _| crate::copy::menu(menu, &copies)),
                 )
@@ -1403,6 +1517,19 @@ impl ChatPanel {
         }
         if !m.text_md.is_empty() {
             let links = self.links.clone();
+            let id = SharedString::from(format!("chat-md-{ix}"));
+            // In vim style the character cursor reads where its text painted.
+            let vim = crate::keymap::ActiveKeys::get(cx).vim();
+            let mut docs = self.chars.docs.borrow_mut();
+            let state = vim.then(|| docs.view_for(id.clone(), &m.text_md)).flatten();
+            drop(docs);
+            let view = match state {
+                Some(state) => TextView::new(&state),
+                None => TextView::markdown(id, m.text_md.clone()),
+            }
+            .on_link_click(move |url, ev, _, _| {
+                let _ = links.send((url.to_string(), crate::webview::external_click(ev)));
+            });
             // Answers sit on the page with no bubble, a size down from the default.
             col = col.child(
                 h_flex()
@@ -1411,18 +1538,11 @@ impl ChatPanel {
                     .gap_1()
                     .items_start()
                     .child(
-                        div().flex_1().min_w_0().text_sm().child(
-                            TextView::markdown(
-                                SharedString::from(format!("chat-md-{ix}")),
-                                m.text_md.clone(),
-                            )
-                            .style(crate::markdown::code_style())
-                            .selectable(true)
-                            .on_link_click(move |url, ev, _, _| {
-                                let _ = links
-                                    .send((url.to_string(), crate::webview::external_click(ev)));
-                            }),
-                        ),
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .text_sm()
+                            .child(view.style(crate::markdown::code_style()).selectable(true)),
                     )
                     .children(copy_button)
                     .context_menu(move |menu, _, _| crate::copy::menu(menu, &copies)),
@@ -1470,9 +1590,9 @@ impl ChatPanel {
             .child(
                 div()
                     .font_weight(gpui::FontWeight::SEMIBOLD)
-                    .child(p.action.label()),
+                    .child(words(p.action.label())),
             )
-            .child(div().text_color(color).child(state));
+            .child(div().text_color(color).child(words(state)));
         if let Some(t) = p.action.thread() {
             head = head.child(one_line(t.to_owned()).text_color(theme.muted_foreground));
         }
@@ -1488,14 +1608,19 @@ impl ChatPanel {
             Some((_, draft)) => {
                 card = card.child(Textarea::new(draft).h(px(140.0)));
                 if let Some(e) = &p.error {
-                    card = card.child(div().text_xs().text_color(theme.danger).child(e.clone()));
+                    card = card.child(
+                        div()
+                            .text_xs()
+                            .text_color(theme.danger)
+                            .child(words(e.clone())),
+                    );
                 }
                 if !p.footer.is_empty() {
                     card = card.child(
                         div()
                             .text_xs()
                             .text_color(theme.muted_foreground)
-                            .child(format!("Ends with: {}", p.footer.trim_matches('*'))),
+                            .child(words(format!("Ends with: {}", p.footer.trim_matches('*')))),
                     );
                 }
                 if let Some((line, full)) = posts_to(self.convo.chat.as_ref()) {
@@ -1526,6 +1651,7 @@ impl ChatPanel {
                 }
                 card = card.child(
                     h_flex()
+                        .flex_wrap()
                         .gap_2()
                         .child(
                             Button::new(id("post"))
@@ -1541,7 +1667,7 @@ impl ChatPanel {
                         .child(
                             Button::new(id("plain"))
                                 .label("Plain words")
-                                .when(keyed, |b| b.child(crate::keymap::key_hint("W")))
+                                .when(keyed, |b| b.child(crate::keymap::key_hint("Alt+U")))
                                 .ghost()
                                 .xsmall()
                                 .tooltip("Reject this draft and ask for it again in plain words")
@@ -1552,7 +1678,7 @@ impl ChatPanel {
                         .child(
                             Button::new(id("reject"))
                                 .label("Reject")
-                                .when(keyed, |b| b.child(crate::keymap::key_hint("B")))
+                                .when(keyed, |b| b.child(crate::keymap::key_hint("Alt+R")))
                                 .outline()
                                 .xsmall()
                                 .on_click(cx.listener(move |c, _: &ClickEvent, _, cx| {
@@ -1566,7 +1692,7 @@ impl ChatPanel {
                     div()
                         .text_sm()
                         .text_color(theme.muted_foreground)
-                        .child(short(p.action.body(), 400)),
+                        .child(words(short(p.action.body(), 400))),
                 );
             }
         }
@@ -1601,8 +1727,8 @@ impl ChatPanel {
             .text_xs()
             .font_family(theme.mono_font_family.clone())
             .text_color(theme.muted_foreground)
-            .child(format!("{} {params}", call.method))
-            .child(div().text_color(theme.foreground).child(state));
+            .child(words(format!("{} {params}", call.method)))
+            .child(div().text_color(theme.foreground).child(words(state)));
         if call.state != ToolCallState::AwaitingConfirm {
             return line.into_any_element();
         }
@@ -1801,7 +1927,7 @@ impl ChatPanel {
             Button::new("chat-effort")
                 .debug_selector(|| "chat-effort".into())
                 .label(label)
-                .child(crate::keymap::key_hint("E"))
+                .child(crate::keymap::key_hint("Alt+E"))
                 .ghost()
                 .xsmall()
                 .tooltip("Effort for Ask Claude  (e, with the panel focused, picks the next)")
@@ -1929,9 +2055,25 @@ impl Render for ChatPanel {
             list = list.child(self.empty_state(cx));
         }
         let messages = self.convo.messages.clone();
+        self.chars.begin(cx);
+        self.texts.clear();
         for (i, m) in messages.iter().enumerate() {
+            let from = self.chars.count();
             let el = self.message(i, m, cx);
+            self.texts.push(from..self.chars.count());
             list = list.child(self.framed(Stop::Message(i), el, cx));
+        }
+        let on_text = self.keyed && self.reading().is_some();
+        let (_, again) = self.chars.end(on_text, cx);
+        if again {
+            cx.notify();
+        } else if let Some((i, last)) = self.landing.take().filter(|(i, _)| self.has_text(*i)) {
+            cx.on_next_frame(window, move |p, _, cx| {
+                if p.reading() == Some(i) {
+                    p.chars.put(p.texts[i].clone(), last, &p.scroll, cx);
+                    cx.notify();
+                }
+            });
         }
         if self.convo.busy {
             list = list.child(
@@ -1951,9 +2093,15 @@ impl Render for ChatPanel {
             list = list.child(div().text_sm().text_color(theme.danger).child(e.clone()));
         }
         let keyed = self.focus.contains_focused(window, cx);
-        crate::reading_cursor::on_moves(v_flex(), cx, |p: &mut Self, m, _, cx| {
-            p.step(m, cx);
+        crate::reading_cursor::on_moves(v_flex(), cx, |p: &mut Self, m, window, cx| {
+            p.step(m, window.line_height(), cx);
             cx.notify();
+        })
+        .map(|el| {
+            let this = cx.entity().downgrade();
+            on_motions(el, move |m, _, cx| {
+                let _ = this.update(cx, |p, cx| p.motion(m, cx));
+            })
         })
         .key_context("ChatPanel")
         .on_action(cx.listener(|p, _: &StopAnswer, _, cx| {

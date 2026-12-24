@@ -1,6 +1,7 @@
 //! The field changes an agent drafted for a work item: all of them on screen, then Write to Azure
 //! DevOps, Send back or Discard.
 
+use super::caret::words;
 use gpui::{Context, Div, ParentElement as _, Styled as _, div};
 use gpui_component::button::{Button, ButtonVariants as _};
 use gpui_component::{ActiveTheme as _, Sizable as _, v_flex};
@@ -119,7 +120,9 @@ pub(super) fn card(pane: &DetailPane, cx: &Context<DetailPane>) -> Option<Div> {
                 div()
                     .text_sm()
                     .text_color(theme.warning)
-                    .child(format!("Not written yet. This goes to {to}, as you:")),
+                    .child(words(format!(
+                        "Not written yet. This goes to {to}, as you:"
+                    ))),
             )
             .children(fields.chain(comment).map(|(name, text)| {
                 v_flex()
@@ -144,7 +147,7 @@ pub(super) fn buttons(row: Div, cx: &mut Context<DetailPane>) -> Div {
         Button::new("wi-draft-send-back")
             .label("Send back")
             .small()
-            .child(key_hint("B"))
+            .child(super::back_hint(cx))
             .tooltip("The agent drafts it again, with the note in the box below")
             .on_click(cx.listener(|p, _, w, cx| p.send_wi_draft_back(w, cx))),
     )

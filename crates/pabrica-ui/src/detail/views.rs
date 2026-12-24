@@ -1,5 +1,6 @@
 //! Task and row detail content.
 
+use super::caret::words;
 use gpui::{
     AnyElement, Context, Div, Entity, Hsla, InteractiveElement, IntoElement, ParentElement,
     SharedString, Stateful, StatefulInteractiveElement, Styled, div, px,
@@ -31,7 +32,7 @@ pub(super) fn chip(text: impl Into<SharedString>, color: Hsla) -> Div {
         .border_color(color)
         .text_xs()
         .text_color(color)
-        .child(text.into())
+        .child(words(text.into()))
 }
 
 /// One line that ends in "..." when the pane is too narrow, with the full text in its tooltip.
@@ -51,7 +52,7 @@ pub(crate) fn one_line(text: impl Into<SharedString>) -> Stateful<Div> {
             };
             gpui_component::tooltip::Tooltip::element(words).build(w, cx)
         })
-        .child(text)
+        .child(words(text))
 }
 
 /// [`chip`] for a name that can be long.
@@ -113,7 +114,7 @@ pub(super) fn section(title: &'static str, cx: &Context<DetailPane>) -> Div {
         .pb_1()
         .text_xs()
         .text_color(cx.theme().muted_foreground)
-        .child(div().relative().child(title).child(mark))
+        .child(div().relative().child(words(title)).child(mark))
 }
 
 pub(super) fn markdown(
@@ -137,14 +138,14 @@ pub(super) fn markdown_with(
         return div()
             .text_sm()
             .text_color(cx.theme().muted_foreground)
-            .child("Nothing written yet.")
+            .child(words("Nothing written yet."))
             .into_any_element();
     }
     let id: SharedString = id.into();
     // CRLF bodies (GitHub, ADO) would otherwise show a blank line between code lines.
     let text = &text.replace("\r\n", "\n");
     // A block with a state of its own: the character cursor reads where its text painted.
-    let view = match pane.docs.borrow_mut().view_for(id.clone(), text) {
+    let view = match pane.chars.docs.borrow_mut().view_for(id.clone(), text) {
         Some(state) => TextView::new(&state).selectable(true),
         None => TextView::markdown(id, text.clone()).selectable(true),
     }
@@ -248,8 +249,11 @@ pub(super) fn header(pane: &DetailPane, cx: &mut Context<DetailPane>) -> impl In
             .hover(|s| s.bg(theme.muted))
             .rounded_sm()
             .tooltip(|w, cx| {
-                gpui_component::tooltip::Tooltip::new("Click or press E to edit the title")
-                    .build(w, cx)
+                let key = super::key_of(&crate::keymap::detail::Edit, cx);
+                gpui_component::tooltip::Tooltip::new(format!(
+                    "Click or press {key} to edit the title"
+                ))
+                .build(w, cx)
             })
             .on_click(cx.listener(|this, _, window, cx| this.edit_title(window, cx)))
             .child(title.unwrap_or_default())
@@ -363,7 +367,7 @@ pub(super) fn task_body(
     cx: &mut Context<DetailPane>,
 ) -> AnyElement {
     let Some(_) = &pane.task else {
-        return div().child("Loading...").into_any_element();
+        return div().child(words("Loading...")).into_any_element();
     };
     match pane.tab {
         0 => task_overview(pane, reply, cx).into_any_element(),
@@ -380,7 +384,7 @@ fn row_terminal(pane: &DetailPane, cx: &mut Context<DetailPane>) -> AnyElement {
         .gap_2()
         .text_sm()
         .text_color(cx.theme().muted_foreground)
-        .child("Ctrl+T opens a shell in this row's worktree.")
+        .child(words("Ctrl+T opens a shell in this row's worktree."))
         .children(runs_in(pane))
         .child(
             h_flex().child(
@@ -419,7 +423,7 @@ fn task_terminal(pane: &DetailPane, cx: &mut Context<DetailPane>) -> AnyElement 
             .gap_2()
             .text_sm()
             .text_color(cx.theme().muted_foreground)
-            .child(if in_tab {
+            .child(words(if in_tab {
                 "You have this session, in a tab of its own."
             } else if pane.mine() {
                 "You have this session, but it is not open in a terminal."
@@ -427,7 +431,7 @@ fn task_terminal(pane: &DetailPane, cx: &mut Context<DetailPane>) -> AnyElement 
                 "Take over runs `claude --resume` on this session in a terminal you can type in."
             } else {
                 "This task has no session yet, so there is nothing to take over."
-            })
+            }))
             .children(runs_in(pane))
             .child(
                 h_flex()
@@ -633,7 +637,7 @@ fn task_overview(
                 .border_color(color)
                 .text_sm()
                 .text_color(color)
-                .child(why)
+                .child(words(why))
                 .debug_selector(|| "task-why".into()),
         );
     }
@@ -668,11 +672,14 @@ fn task_overview(
                     div()
                         .text_xs()
                         .text_color(green)
-                        .child(format!("{} answered", a.author)),
+                        .child(words(format!("{} answered", a.author))),
                 )
                 // The whole reply when it was kept; older answers only have the excerpt.
                 .child(if a.body.is_empty() {
-                    div().text_sm().child(a.excerpt.clone()).into_any_element()
+                    div()
+                        .text_sm()
+                        .child(words(a.excerpt.clone()))
+                        .into_any_element()
                 } else {
                     markdown(pane, "task-answer", &a.body, cx).into_any_element()
                 })
@@ -692,7 +699,7 @@ fn task_overview(
         body = body.child(section("Artifacts", cx));
         for (i, a) in t.artifacts.iter().enumerate() {
             body = body
-                .child(div().text_sm().child(artifact_name(a)))
+                .child(div().text_sm().child(words(artifact_name(a))))
                 .child(markdown(pane, format!("task-art-{i}"), &a.content_md, cx));
         }
     }
@@ -705,7 +712,7 @@ fn task_overview(
     if !lines.is_empty() {
         body = body.child(section("Activity", cx));
         for l in lines {
-            body = body.child(div().text_xs().child(l));
+            body = body.child(div().text_xs().child(words(l)));
         }
     }
     body
@@ -819,9 +826,10 @@ fn description(pane: &DetailPane, body_md: &str, cx: &mut Context<DetailPane>) -
             .cursor_text()
             .hover(move |s| s.bg(hover))
             .tooltip(|window, cx| {
-                gpui_component::tooltip::Tooltip::new(
-                    "Click or press E to edit: extra context the agent gets when it starts this task",
-                )
+                let key = super::key_of(&crate::keymap::detail::Edit, cx);
+                gpui_component::tooltip::Tooltip::new(format!(
+                    "Click or press {key} to edit: extra context the agent gets when it starts this task"
+                ))
                 .build(window, cx)
             })
             .on_click(cx.listener(|this, _, window, cx| this.edit_description(window, cx)))
@@ -872,7 +880,7 @@ fn note_waits(note: &str, cx: &mut Context<DetailPane>) -> impl IntoElement + us
             "This note waits. It goes to the agent when it starts next.",
             cx,
         ))
-        .child(note.to_owned())
+        .child(words(note.to_owned()))
         .child(
             h_flex().child(
                 Button::new("drop-note")
@@ -1115,7 +1123,7 @@ fn review_actions(row: Div, pr: bool, back: bool, cx: &mut Context<DetailPane>) 
         Button::new("send-back")
             .label("Send back")
             .small()
-            .child(crate::keymap::key_hint("B"))
+            .child(super::back_hint(cx))
             .tooltip("Opens Develop or Fix again with the note in the reply box")
             .on_click(cx.listener(|this, _, _, cx| this.send_back(cx))),
     )
@@ -1162,7 +1170,7 @@ fn plan_actions(row: Div, cx: &mut Context<DetailPane>) -> Div {
         Button::new("plan-send-back")
             .label("Send back")
             .small()
-            .child(crate::keymap::key_hint("B"))
+            .child(super::back_hint(cx))
             .tooltip(
                 "The agent reworks the plan in the same session, with the note in the reply box",
             )
@@ -1184,7 +1192,7 @@ fn reply_draft_actions(row: Div, cx: &mut Context<DetailPane>) -> Div {
         Button::new("reply-discard")
             .label("Discard")
             .small()
-            .child(crate::keymap::key_hint("B"))
+            .child(super::back_hint(cx))
             .tooltip("Closes the task and posts nothing; the thread stays open")
             .on_click(cx.listener(|this, _, window, cx| this.discard_draft(window, cx))),
     )
@@ -1213,7 +1221,7 @@ fn triage_actions(row: Div, cx: &mut Context<DetailPane>) -> Div {
         Button::new("triage-dismiss")
             .label("Dismiss")
             .small()
-            .child(crate::keymap::key_hint("B"))
+            .child(super::back_hint(cx))
             .tooltip("Closes the task and leaves the thread on the PR as it is")
             .on_click(cx.listener(|this, _, _, cx| this.triage(false, cx))),
     )
@@ -1377,7 +1385,9 @@ fn task_session(pane: &DetailPane, cx: &mut Context<DetailPane>) -> impl IntoEle
                 div()
                     .text_sm()
                     .text_color(theme.muted_foreground)
-                    .child("No Claude session yet. One starts when an agent picks the task up."),
+                    .child(words(
+                        "No Claude session yet. One starts when an agent picks the task up.",
+                    )),
             );
         }
         Some(s) => {
@@ -1414,7 +1424,7 @@ fn task_session(pane: &DetailPane, cx: &mut Context<DetailPane>) -> impl IntoEle
                     div()
                         .text_xs()
                         .text_color(theme.muted_foreground)
-                        .child(format!("Last: {a}")),
+                        .child(words(format!("Last: {a}"))),
                 );
             }
         }
@@ -1428,7 +1438,7 @@ fn task_session(pane: &DetailPane, cx: &mut Context<DetailPane>) -> impl IntoEle
                 div()
                     .text_sm()
                     .text_color(theme.danger)
-                    .child(format!("Wants to run {tool}:")),
+                    .child(words(format!("Wants to run {tool}:"))),
             )
             .child(command_block(detail, cx));
     }
@@ -1440,7 +1450,7 @@ fn task_session(pane: &DetailPane, cx: &mut Context<DetailPane>) -> impl IntoEle
             div()
                 .text_sm()
                 .text_color(theme.muted_foreground)
-                .child("The transcript is empty."),
+                .child(words("The transcript is empty.")),
         );
     }
     for (i, line) in shown.iter().enumerate() {
@@ -1458,7 +1468,7 @@ fn task_session(pane: &DetailPane, cx: &mut Context<DetailPane>) -> impl IntoEle
             div()
                 .text_sm()
                 .text_color(color)
-                .child(line.text.clone())
+                .child(words(line.text.clone()))
                 .into_any_element()
         };
         log = log.child(
@@ -1471,7 +1481,7 @@ fn task_session(pane: &DetailPane, cx: &mut Context<DetailPane>) -> impl IntoEle
                         .flex_none()
                         .text_xs()
                         .text_color(color)
-                        .child(who),
+                        .child(words(who)),
                 )
                 .child(div().flex_1().min_w_0().child(text)),
         );
@@ -1538,7 +1548,7 @@ fn session_color(state: SessionState, cx: &Context<DetailPane>) -> Hsla {
 
 pub(super) fn row_body(pane: &DetailPane, cx: &mut Context<DetailPane>) -> AnyElement {
     let Some(r) = pane.row.clone() else {
-        return div().child("Loading...").into_any_element();
+        return div().child(words("Loading...")).into_any_element();
     };
     let theme = cx.theme().clone();
     match pane.tab {
@@ -1586,14 +1596,16 @@ pub(super) fn row_body(pane: &DetailPane, cx: &mut Context<DetailPane>) -> AnyEl
                 );
             }
             if !r.children.is_empty() {
-                body = body
-                    .child(section("Split into", cx))
-                    .child(div().text_sm().child(format!("{} rows", r.children.len())));
+                body = body.child(section("Split into", cx)).child(
+                    div()
+                        .text_sm()
+                        .child(words(format!("{} rows", r.children.len()))),
+                );
             }
             if !r.todos.is_empty() {
                 body = body.child(section("Linked todos", cx));
                 for t in &r.todos {
-                    body = body.child(div().text_sm().child(format!("• {}", t.title)));
+                    body = body.child(div().text_sm().child(words(format!("• {}", t.title))));
                 }
             }
             body.into_any_element()
@@ -1657,7 +1669,7 @@ pub(super) fn row_body(pane: &DetailPane, cx: &mut Context<DetailPane>) -> AnyEl
                                     })
                                     .text_sm()
                                     .text_color(theme.muted_foreground)
-                                    .child(name)
+                                    .child(words(name))
                             })),
                     )
                     .child(markdown(pane, format!("row-art-{i}"), &a.content_md, cx));
@@ -1676,18 +1688,18 @@ pub(super) fn row_body(pane: &DetailPane, cx: &mut Context<DetailPane>) -> AnyEl
                         .rounded_md()
                         .border_1()
                         .border_color(theme.border)
-                        .child(div().text_sm().child(d.question.clone()))
+                        .child(div().text_sm().child(words(d.question.clone())))
                         .child(
                             div()
                                 .text_sm()
                                 .text_color(theme.primary)
-                                .child(d.choice.clone()),
+                                .child(words(d.choice.clone())),
                         )
                         .child(
                             div()
                                 .text_xs()
                                 .text_color(theme.muted_foreground)
-                                .child(format!("{} · by {}", d.why, d.made_by.0)),
+                                .child(words(format!("{} · by {}", d.why, d.made_by.0))),
                         ),
                 );
             }
@@ -1711,7 +1723,7 @@ pub(super) fn muted(text: impl Into<SharedString>, cx: &Context<DetailPane>) -> 
     div()
         .text_sm()
         .text_color(cx.theme().muted_foreground)
-        .child(text.into())
+        .child(words(text.into()))
 }
 
 /// What the agent wants to run, with Allow and Deny: on Overview, where a task opens, and on Session.
@@ -1725,10 +1737,15 @@ fn permission_card(p: &super::PendingPermission, cx: &Context<DetailPane>) -> Di
         .rounded_md()
         .border_1()
         .border_color(theme.danger)
-        .child(div().text_sm().text_color(theme.danger).child(format!(
-            "Wants to run {}:",
-            pabrica_core::spell_hidden(&p.tool)
-        )))
+        .child(
+            div()
+                .text_sm()
+                .text_color(theme.danger)
+                .child(words(format!(
+                    "Wants to run {}:",
+                    pabrica_core::spell_hidden(&p.tool)
+                ))),
+        )
         .children(p.fields.iter().map(|(name, text)| {
             v_flex()
                 .gap_1()
@@ -1772,7 +1789,7 @@ pub(super) fn command_block(text: &str, cx: &Context<DetailPane>) -> impl IntoEl
         .text_color(theme.foreground)
         .children(
             text.lines()
-                .map(|l| div().child(if l.is_empty() { " " } else { l }.to_owned())),
+                .map(|l| div().child(words(if l.is_empty() { " " } else { l }.to_owned()))),
         )
 }
 
@@ -1812,9 +1829,9 @@ fn timeline_view(
                     .flex_none()
                     .text_xs()
                     .text_color(theme.muted_foreground)
-                    .child(when),
+                    .child(words(when)),
             )
-            .child(div().flex_1().min_w_0().text_sm().child(e.text));
+            .child(div().flex_1().min_w_0().text_sm().child(words(e.text)));
         match e.url {
             Some(url) => {
                 let open = url.clone();

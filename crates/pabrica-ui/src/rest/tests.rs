@@ -2128,3 +2128,46 @@ fn edits_to_a_file_deleted_outside_can_be_discarded() {
         assert!(!a.exists());
     }
 }
+
+#[test]
+fn normal_mode_has_a_block_over_the_letter_and_insert_mode_has_not() {
+    use crate::detail::files::vim_editor::under;
+    let mut app = gpui::TestAppContext::single();
+    let d = folder();
+    let (page, cx) = open(&mut app, d.path().to_path_buf());
+    for vim in [true, false] {
+        page.update_in(cx, |p, window, cx| {
+            p.set_vim(vim, cx);
+            p.focus_editor(window, cx);
+        });
+        cx.simulate_keystrokes("ctrl-home");
+        let block = |cx: &mut VisualTestContext| {
+            cx.run_until_parked();
+            cx.update(|window, cx| window.draw(cx).clear(cx));
+            let (at, letter) = page.read_with(cx, |p, cx| {
+                under(p.open.as_ref().unwrap().editor.read(cx)).unwrap()
+            });
+            let back = cx.update(|_, cx| crate::detail::caret::block_colors(true, cx).0);
+            let quads = cx.update(|window, _| window.painted_quads());
+            let shown = quads.iter().any(|q| {
+                q.background.as_solid() == Some(back)
+                    && q.bounds.origin.x.as_f32() > 0.
+                    && (q.bounds.origin.y.as_f32() / 2. - f32::from(at.top())).abs() < 2.
+            });
+            (shown, letter)
+        };
+        let letters: Vec<char> = FILE.chars().collect();
+        if !vim {
+            assert!(!block(cx).0, "no block without vim");
+            continue;
+        }
+        assert_eq!(block(cx), (true, letters[0]));
+        cx.simulate_keystrokes("l l");
+        assert_eq!(block(cx), (true, letters[2]));
+        cx.simulate_keystrokes("v l");
+        assert_eq!(block(cx), (true, letters[3]), "on the last letter picked");
+        cx.simulate_keystrokes("escape i");
+        assert!(!block(cx).0, "insert mode has the thin line");
+        cx.simulate_keystrokes("escape");
+    }
+}

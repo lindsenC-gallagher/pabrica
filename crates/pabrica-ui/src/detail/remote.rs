@@ -1,5 +1,6 @@
 //! Native pull request and work item panes (GPUI has no web view, see D14).
 
+use super::caret::words;
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
     AnyElement, Context, Div, Hsla, InteractiveElement, IntoElement, ParentElement,
@@ -118,7 +119,7 @@ pub(super) fn refresh_bar(
             div()
                 .text_xs()
                 .text_color(theme.muted_foreground)
-                .child(cache_note(at, chrono::Utc::now())),
+                .child(words(cache_note(at, chrono::Utc::now()))),
         );
     }
     if let Some(n) = &pane.remote_note {
@@ -128,7 +129,7 @@ pub(super) fn refresh_bar(
                 .max_w_full()
                 .text_xs()
                 .text_color(theme.muted_foreground)
-                .child(format!("Could not load the latest detail: {n}")),
+                .child(words(format!("Could not load the latest detail: {n}"))),
         );
     }
     bar
@@ -203,7 +204,7 @@ fn check_bar(pane: &DetailPane, d: &PrDetail, pr: &EntityRef, cx: &Context<Detai
                 .id(("pr-warn", i))
                 .text_xs()
                 .text_color(theme.warning)
-                .child(w),
+                .child(words(w)),
         );
     }
     out
@@ -278,7 +279,7 @@ pub(super) fn pr_view(pane: &DetailPane, cx: &mut Context<DetailPane>) -> impl I
             div()
                 .text_xs()
                 .text_color(theme.muted_foreground)
-                .child(format!("{open} open, {resolved} resolved")),
+                .child(words(format!("{open} open, {resolved} resolved"))),
         );
     }
     for (file, members) in thread_groups(&d.threads, pane.show_resolved_threads) {
@@ -412,36 +413,40 @@ fn review_thread(
         .gap_1()
         .children(pills.author.map(|(l, t)| chip(l, tone(t))))
         .children(pills.verdict.map(|(l, t)| chip(l, tone(t))));
-    let mut thread =
-        v_flex()
-            .p_2()
-            .gap_1()
-            .rounded_md()
-            .border_1()
-            .border_color(if t.resolved {
-                theme.border
-            } else {
-                theme.warning
-            })
-            .child(
-                h_flex()
-                    .justify_between()
-                    .child(
-                        h_flex()
-                            .min_w_0()
-                            .flex_wrap()
-                            .gap_2()
-                            .child(div().text_xs().text_color(theme.muted_foreground).child(
-                                format!("{line}{}", if t.resolved { " · resolved" } else { "" }),
-                            ))
-                            .child(pill_row),
-                    )
-                    .children((!t.resolved).then(|| {
-                        let prompt = Some(reply_prompt(t));
-                        ask_button(("pr-th-ask", i), "Draft reply", pr.clone(), prompt, "M Y")
-                            .xsmall()
-                    })),
-            );
+    let mut thread = v_flex()
+        .p_2()
+        .gap_1()
+        .rounded_md()
+        .border_1()
+        .border_color(if t.resolved {
+            theme.border
+        } else {
+            theme.warning
+        })
+        .child(
+            h_flex()
+                .justify_between()
+                .child(
+                    h_flex()
+                        .min_w_0()
+                        .flex_wrap()
+                        .gap_2()
+                        .child(
+                            div()
+                                .text_xs()
+                                .text_color(theme.muted_foreground)
+                                .child(words(format!(
+                                    "{line}{}",
+                                    if t.resolved { " · resolved" } else { "" }
+                                ))),
+                        )
+                        .child(pill_row),
+                )
+                .children((!t.resolved).then(|| {
+                    let prompt = Some(reply_prompt(t));
+                    ask_button(("pr-th-ask", i), "Draft reply", pr.clone(), prompt, "M Y").xsmall()
+                })),
+        );
     for (j, c) in t.comments.iter().enumerate() {
         thread = thread.child(comment(
             c,
@@ -529,7 +534,7 @@ pub(super) fn comment(
                         .min_w(px(0.0))
                         .truncate()
                         .text_color(theme.muted_foreground)
-                        .child(bot_summary(&c.body_md)),
+                        .child(words(bot_summary(&c.body_md))),
                 ),
             )
             .into_any_element();

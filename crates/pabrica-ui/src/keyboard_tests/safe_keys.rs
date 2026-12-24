@@ -393,7 +393,8 @@ fn a_and_b_answer_my_reply_from_the_pane_and_are_text_in_a_box() {
                 settle(cx);
             };
             // From another tab, `a` and `b` show it and do nothing else.
-            for key in ["a", "b"] {
+            let back = super::back_key(cx);
+            for key in ["a", back] {
                 wait(cx);
                 cx.simulate_keystrokes("[");
                 settle(cx);
@@ -402,9 +403,9 @@ fn a_and_b_answer_my_reply_from_the_pane_and_are_text_in_a_box() {
                 assert!(waiting(cx) && sent() == 0, "{key} in {style:?}");
             }
             wait(cx);
-            cx.simulate_keystrokes("b");
+            cx.simulate_keystrokes(back);
             settle(cx);
-            cx.simulate_keystrokes("b");
+            cx.simulate_keystrokes(back);
             settle(cx);
             assert!(!waiting(cx) && sent() == 0, "b in {style:?}");
 

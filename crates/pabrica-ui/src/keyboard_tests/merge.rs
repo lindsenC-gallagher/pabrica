@@ -294,7 +294,12 @@ fn a_long_plan_scrolls_by_key_and_says_there_is_more_below() {
                 for (to_end, back) in [("shift-g", "g g"), ("shift-g", "k"), ("shift-g", "up")] {
                     cx.simulate_keystrokes(to_end);
                     assert!(!more(cx), "{to_end}, {style:?} {w}x{h}");
-                    cx.simulate_keystrokes(back);
+                    // In vim style the cursor goes up through the lines in view first.
+                    for _ in 0..40 {
+                        if !more(cx) {
+                            cx.simulate_keystrokes(back);
+                        }
+                    }
                     assert!(more(cx), "{back}, {style:?} {w}x{h}");
                 }
                 for (down, up) in [
@@ -312,7 +317,11 @@ fn a_long_plan_scrolls_by_key_and_says_there_is_more_below() {
                         assert!(n < 2000, "{down} never gets to the end, {style:?}");
                     }
                     assert!(n > 1, "{down}: {n}");
-                    cx.simulate_keystrokes(up);
+                    for _ in 0..40 {
+                        if !more(cx) {
+                            cx.simulate_keystrokes(up);
+                        }
+                    }
                     assert!(more(cx), "{up}, {style:?}");
                 }
                 let answers = |allow_only: bool| {

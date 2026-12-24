@@ -113,13 +113,14 @@ fn a_long_draft_is_written_only_after_all_of_it_was_on_screen() {
 fn b_asks_for_a_note_and_sends_the_draft_back_with_it() {
     on_draft("Open the door", |_, seen, id, cx| {
         wait(cx);
-        press("b", cx);
+        let back = super::back_key(cx);
+        press(back, cx);
         assert!(triaged(seen).is_empty(), "an empty note would discard it");
         cx.simulate_input("Shorter");
         press("escape", cx);
         // The first press after a text box sends nothing.
         for _ in 0..3 {
-            press("b", cx);
+            press(back, cx);
         }
         let sent = serde_json::json!({ "id": id, "fix": false, "note": "Shorter" });
         assert_eq!(triaged(seen), [sent]);

@@ -159,7 +159,8 @@ fn m_a_accepts_the_first_waiting_decision() {
             settle(cx);
             let pane = ws.read_with(cx, |w, _| w.detail.as_ref().unwrap().0.clone());
             // Shift+Esc drops the note that b opened.
-            cx.simulate_keystrokes("b x shift-escape");
+            let back = super::back_key(cx);
+            cx.simulate_keystrokes(&format!("{back} x shift-escape"));
             let focus = cx.update(|_, cx| pane.focus_handle(cx));
             assert_eq!(super::focused(cx), Some(focus), "{style:?}");
             cx.simulate_keystrokes("m a");
@@ -174,7 +175,7 @@ fn m_a_accepts_the_first_waiting_decision() {
 #[test]
 fn a_chat_key_brings_its_card_into_view_before_it_acts() {
     big_stack(|| {
-        for (key, card) in [("alt-a", true), ("b", true), ("alt-y", false)] {
+        for (key, card) in [("alt-a", true), ("alt-r", true), ("alt-y", false)] {
             let mut app = gpui::TestAppContext::single();
             let (ws, cx) = open(&mut app);
             cx.simulate_keystrokes("space a");

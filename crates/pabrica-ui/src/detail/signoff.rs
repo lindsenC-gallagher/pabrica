@@ -1,5 +1,6 @@
 //! The Signoff view of a YOLO row (U9): every decision made on my behalf, Accept or Reject each.
 
+use super::caret::words;
 use std::collections::HashMap;
 
 use gpui::prelude::FluentBuilder as _;
@@ -278,7 +279,7 @@ pub(super) fn signoff_view(pane: &DetailPane, cx: &mut Context<DetailPane>) -> i
                     .debug_selector(|| "signoff-unknown".into())
                     .text_sm()
                     .when(failed.is_some(), |d| d.text_color(theme.danger))
-                    .child(line),
+                    .child(words(line)),
             )
             .when(failed.is_some(), |d| {
                 d.child(
@@ -296,14 +297,14 @@ pub(super) fn signoff_view(pane: &DetailPane, cx: &mut Context<DetailPane>) -> i
         div()
             .text_sm()
             .text_color(theme.muted_foreground)
-            .child(if ds.is_empty() {
+            .child(words(if ds.is_empty() {
                 "No decisions were made on your behalf.".to_owned()
             } else {
                 format!(
                     "{} decisions were made on your behalf, most significant first. {waiting} wait for you.",
                     ds.len()
                 )
-            }),
+            })),
     );
     let first = pane.first_decision();
     for (i, d) in ds.into_iter().enumerate() {
@@ -314,8 +315,8 @@ pub(super) fn signoff_view(pane: &DetailPane, cx: &mut Context<DetailPane>) -> i
                 .gap_1()
                 .items_start()
                 .text_sm()
-                .child(div().text_color(theme.muted_foreground).child(label))
-                .child(div().flex_1().min_w_0().child(text))
+                .child(div().text_color(theme.muted_foreground).child(words(label)))
+                .child(div().flex_1().min_w_0().child(words(text)))
         };
         let alts = if d.yolo.alternatives.is_empty() {
             "none recorded".to_owned()
@@ -339,7 +340,7 @@ pub(super) fn signoff_view(pane: &DetailPane, cx: &mut Context<DetailPane>) -> i
                 h_flex()
                     .gap_2()
                     .child(chip(sig, color))
-                    .child(div().flex_1().min_w_0().child(d.question.clone())),
+                    .child(div().flex_1().min_w_0().child(words(d.question.clone()))),
             )
             .child(line("Choice:", d.choice.clone()))
             .child(line("Alternatives:", alts))
@@ -401,7 +402,7 @@ pub(super) fn signoff_view(pane: &DetailPane, cx: &mut Context<DetailPane>) -> i
                         .child(
                             Button::new(("reject", i))
                                 .label("Reject with note")
-                                .when(keyed, |b| b.child(crate::keymap::key_hint("B")))
+                                .when(keyed, |b| b.child(super::back_hint(cx)))
                                 .small()
                                 .ghost()
                                 .on_click(cx.listener(move |this, _, window, cx| {

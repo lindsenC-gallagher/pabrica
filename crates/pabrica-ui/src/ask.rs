@@ -5,12 +5,13 @@
 //! itself, or when the one above it closes, takes no answer for half a second: the key was
 //! meant for the one before.
 
+use std::cell::RefCell;
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    App, InteractiveElement as _, IntoElement, KeyBinding, KeyBindingContextPredicate,
+    AnyElement, App, InteractiveElement as _, IntoElement, KeyBinding, KeyBindingContextPredicate,
     KeyDownEvent, Modifiers, NoAction, ParentElement as _, Pixels, RenderOnce, ScrollHandle,
     SharedString, StatefulInteractiveElement as _, Styled as _, Window, div, px,
 };
@@ -20,6 +21,7 @@ use gpui_component::dialog::AlertDialog;
 use gpui_component::scroll::{Scrollbar, ScrollbarMode};
 use gpui_component::{ActiveTheme as _, h_flex, v_flex};
 
+use crate::detail::caret::{TextCursor, on_motions};
 use crate::reading_cursor::{self, Move};
 
 type Run = Rc<dyn Fn(&mut Window, &mut App)>;
@@ -99,6 +101,23 @@ impl Answer {
     }
 }
 
+/// The text of a question: how far it is scrolled, and the character cursor in vim style.
+#[derive(Clone, Default)]
+pub struct Text {
+    scroll: ScrollHandle,
+    pub(crate) chars: Rc<RefCell<TextCursor>>,
+}
+
+impl Text {
+    fn go(&self, by: Move, window: &mut Window, cx: &App) {
+        let line = window.line_height();
+        if !(self.chars.borrow_mut()).read(by, line, &self.scroll, cx) {
+            scroll_text(&self.scroll, by, window);
+        }
+        window.refresh();
+    }
+}
+
 /// Puts the answers in `alert`. Enter does nothing: it may be meant for what I was typing.
 pub fn answers(alert: AlertDialog, buttons: Vec<Answer>) -> AlertDialog {
     alert
@@ -111,7 +130,7 @@ pub fn answers_from(
     alert: AlertDialog,
     buttons: Vec<Answer>,
     opened: Instant,
-    text: &ScrollHandle,
+    text: &Text,
 ) -> AlertDialog {
     alert
         .footer(Answers(buttons, Some(opened), Some(text.clone())))
@@ -119,11 +138,17 @@ pub fn answers_from(
 }
 
 /// A text of up to `max` high that scrolls, with a line under it that says when there is more.
+/// `draw` makes the text, with `caret::words` for what the character cursor goes over.
 pub fn long_text<T: IntoElement>(
-    scroll: &ScrollHandle,
+    text: &Text,
     max: Pixels,
-    text: T,
-) -> impl IntoElement + use<T> {
+    cx: &mut App,
+    draw: impl FnOnce(&mut App) -> T,
+) -> AnyElement {
+    text.chars.borrow().begin(cx);
+    let drawn = draw(cx);
+    text.chars.borrow_mut().end(true, cx);
+    let scroll = &text.scroll;
     v_flex()
         .gap_1()
         .child(
@@ -136,7 +161,7 @@ pub fn long_text<T: IntoElement>(
                         .overflow_y_scroll()
                         .track_scroll(scroll)
                         .pr(px(crate::hover_scroll::GUTTER * 2.))
-                        .child(text),
+                        .child(drawn),
                 )
                 .child(
                     div()
@@ -146,6 +171,7 @@ pub fn long_text<T: IntoElement>(
                 ),
         )
         .child(MoreBelow(scroll.clone()))
+        .into_any_element()
 }
 
 /// Says that the text goes on, and with which keys to read it. Empty for a text that fits.
@@ -272,7 +298,7 @@ pub fn alt(ev: &KeyDownEvent) -> Option<&str> {
 
 /// The footer of a question dialog.
 #[derive(IntoElement)]
-struct Answers(Vec<Answer>, Option<Instant>, Option<ScrollHandle>);
+struct Answers(Vec<Answer>, Option<Instant>, Option<Text>);
 
 /// If the question has the keys, and since when, if another one had them before.
 #[derive(Default)]
@@ -323,22 +349,27 @@ impl RenderOnce for Answers {
             .key_context(context)
             .track_focus(&focus)
             .when_some(self.2, |el, text| {
+                let motion = text.clone();
+                let el = on_motions(el, move |m, window, cx| {
+                    (motion.chars.borrow_mut()).go(m, &motion.scroll, cx);
+                    window.refresh();
+                });
                 let go = move |by| {
                     let text = text.clone();
-                    move |window: &mut Window| scroll_text(&text, by, window)
+                    move |window: &mut Window, cx: &mut App| text.go(by, window, cx)
                 };
                 let (down, up) = (go(Move::Lines(1.)), go(Move::Lines(-1.)));
                 let (half, back) = (go(Move::HalfPages(1.)), go(Move::HalfPages(-1.)));
                 let (page, page_up) = (go(Move::HalfPages(2.)), go(Move::HalfPages(-2.)));
                 let (top, end) = (go(Move::Top), go(Move::Bottom));
-                el.on_action(move |_: &reading_cursor::Down, w, _| down(w))
-                    .on_action(move |_: &reading_cursor::Up, w, _| up(w))
-                    .on_action(move |_: &reading_cursor::HalfPageDown, w, _| half(w))
-                    .on_action(move |_: &reading_cursor::HalfPageUp, w, _| back(w))
-                    .on_action(move |_: &reading_cursor::PageDown, w, _| page(w))
-                    .on_action(move |_: &reading_cursor::PageUp, w, _| page_up(w))
-                    .on_action(move |_: &reading_cursor::Top, w, _| top(w))
-                    .on_action(move |_: &reading_cursor::Bottom, w, _| end(w))
+                el.on_action(move |_: &reading_cursor::Down, w, cx| down(w, cx))
+                    .on_action(move |_: &reading_cursor::Up, w, cx| up(w, cx))
+                    .on_action(move |_: &reading_cursor::HalfPageDown, w, cx| half(w, cx))
+                    .on_action(move |_: &reading_cursor::HalfPageUp, w, cx| back(w, cx))
+                    .on_action(move |_: &reading_cursor::PageDown, w, cx| page(w, cx))
+                    .on_action(move |_: &reading_cursor::PageUp, w, cx| page_up(w, cx))
+                    .on_action(move |_: &reading_cursor::Top, w, cx| top(w, cx))
+                    .on_action(move |_: &reading_cursor::Bottom, w, cx| end(w, cx))
             })
             .w_full()
             .flex_wrap()

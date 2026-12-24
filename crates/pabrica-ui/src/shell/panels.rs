@@ -12,6 +12,7 @@ use gpui_component::{
 use pabrica_core::{Appearance, Command, EntityRef, Event, Page, ScreenContext};
 
 use crate::ask::{self, Answer};
+use crate::detail::caret::words;
 use crate::devops::DevopsPage;
 use crate::keymap::{self, ActiveKeys, AskClaude, OpenPalette};
 use crate::palette::kind_label;
@@ -267,7 +268,7 @@ impl Workspace {
         let (engine, behind) = (self.engine.clone(), self.asked.behind.clone());
         let (question, ws) = (id.clone(), cx.entity().downgrade());
         let opened = cx.background_executor().now();
-        let scroll = gpui::ScrollHandle::new();
+        let shown = ask::Text::default();
         let dialog = window.open_alert_dialog(cx, move |alert, window, cx| {
             let answer = |label: &'static str, key, allow: bool, for_connection: bool| {
                 let (engine, id, ws) = (engine.clone(), id.clone(), ws.clone());
@@ -307,23 +308,30 @@ impl Workspace {
                 .width(px(560.))
                 // Many settings scroll here, so the buttons are always in view.
                 .description(ask::long_text(
-                    &scroll,
+                    &shown,
                     window.viewport_size().height * 0.4,
-                    v_flex()
-                        .gap_2()
-                        .child(text.body.clone())
-                        .children(per_connection.then_some(
-                            "Allow for 10 minutes covers every request on this connection.",
-                        ))
-                        .children(text.command.clone().map(|c| {
-                            div()
-                                .text_xs()
-                                .text_color(cx.theme().muted_foreground)
-                                .child(c)
-                        }))
-                        .children(
-                            more.map(|m| div().debug_selector(|| "confirm-more".into()).child(m)),
-                        ),
+                    cx,
+                    |cx| {
+                        v_flex()
+                            .gap_2()
+                            .child(words(text.body.clone()))
+                            .children(per_connection.then(|| {
+                                words(
+                                    "Allow for 10 minutes covers every request on this connection.",
+                                )
+                            }))
+                            .children(text.command.clone().map(|c| {
+                                div()
+                                    .text_xs()
+                                    .text_color(cx.theme().muted_foreground)
+                                    .child(words(c))
+                            }))
+                            .children(more.map(|m| {
+                                div()
+                                    .debug_selector(|| "confirm-more".into())
+                                    .child(words(m))
+                            }))
+                    },
                 ))
                 .on_cancel(move |_, window, cx| {
                     if ask::too_early(opened, cx) {
@@ -340,7 +348,7 @@ impl Workspace {
                     }
                     true
                 });
-            ask::answers_from(alert, buttons, opened, &scroll)
+            ask::answers_from(alert, buttons, opened, &shown)
         });
         self.asked.shown = Some((question, dialog));
     }

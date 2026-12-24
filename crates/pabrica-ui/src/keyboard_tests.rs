@@ -38,6 +38,8 @@ mod stray;
 mod typed;
 #[path = "keyboard_tests/unseen.rs"]
 mod unseen;
+#[path = "keyboard_tests/vim_cursor.rs"]
+mod vim_cursor;
 #[path = "keyboard_tests/walk.rs"]
 mod walk;
 #[path = "keyboard_tests/wi_draft.rs"]
@@ -59,6 +61,14 @@ pub(super) fn open_with(
     state: FakeState,
 ) -> (Entity<Workspace>, &mut VisualTestContext) {
     open_on(app, FakeEngine::start_with(state))
+}
+
+/// Send back, Reject and Dismiss: `b` is a word back in vim style.
+pub(super) fn back_key(cx: &mut VisualTestContext) -> &'static str {
+    match cx.update(|_, cx| keymap::ActiveKeys::get(cx).vim()) {
+        true => "shift-b",
+        false => "b",
+    }
 }
 
 fn open_on(
@@ -323,7 +333,7 @@ fn esc_leaves_the_reply_box_and_the_description_editor_for_the_pane() {
         cx.simulate_keystrokes("escape");
         assert_eq!(focused(cx), Some(pane.clone()), "Esc leaves the reply box");
         // e edits the description; Esc saves it, as Todo's editor does.
-        cx.simulate_keystrokes("e");
+        cx.simulate_keystrokes("i");
         assert_ne!(focused(cx), Some(pane.clone()), "e is in the description");
         cx.simulate_keystrokes("q z q escape");
         assert_eq!(
@@ -346,15 +356,15 @@ fn esc_leaves_the_reply_box_and_the_description_editor_for_the_pane() {
 }
 
 #[test]
-fn e_edits_the_row_title_and_esc_drops_the_edit() {
+fn i_edits_the_row_title_and_esc_drops_the_edit() {
     big_stack(|| {
         let state = FakeState::sample();
         let id = state.rows[0].id.clone();
         let mut app = gpui::TestAppContext::single();
         let (ws, cx) = open(&mut app);
         let pane = open_detail(&ws, pabrica_core::EntityRef::Row(id), cx);
-        cx.simulate_keystrokes("e");
-        assert_ne!(focused(cx), Some(pane.clone()), "e is in the title box");
+        cx.simulate_keystrokes("i");
+        assert_ne!(focused(cx), Some(pane.clone()), "i is in the title box");
         cx.simulate_keystrokes("escape");
         assert_eq!(focused(cx), Some(pane), "Esc goes back to the pane");
     });
@@ -1310,7 +1320,7 @@ fn my_merge_question_is_answered_by_its_buttons_and_esc_but_not_a_stray_enter() 
 }
 
 #[test]
-fn m_and_e_pick_the_chat_model_and_effort() {
+fn m_and_alt_e_pick_the_chat_model_and_effort() {
     big_stack(|| {
         let mut app = gpui::TestAppContext::single();
         let (ws, cx) = open(&mut app);
@@ -1319,10 +1329,10 @@ fn m_and_e_pick_the_chat_model_and_effort() {
         settle(cx);
         cx.simulate_keystrokes("escape");
         let before = chat.read_with(cx, |c, _| (c.model.clone(), c.effort.clone()));
-        cx.simulate_keystrokes("m e");
+        cx.simulate_keystrokes("m alt-e");
         let after = chat.read_with(cx, |c, _| (c.model.clone(), c.effort.clone()));
         assert_ne!(before.0, after.0, "m picked the next model");
-        assert_ne!(before.1, after.1, "e picked the next effort");
+        assert_ne!(before.1, after.1, "Alt+E picked the next effort");
     });
 }
 
@@ -1368,7 +1378,7 @@ fn a_on_the_board_reassigns_a_plan_and_never_approves_it() {
 }
 
 #[test]
-fn on_a_signoff_b_starts_rejecting_the_first_waiting_decision() {
+fn on_a_signoff_shift_b_starts_rejecting_the_first_waiting_decision() {
     big_stack(|| {
         use pabrica_core::TaskKind;
         let mut state = FakeState::sample();
@@ -1385,8 +1395,8 @@ fn on_a_signoff_b_starts_rejecting_the_first_waiting_decision() {
         let (ws, cx) = open_with(&mut app, state);
         let pane = open_detail(&ws, pabrica_core::EntityRef::Task(id), cx);
         settle(cx);
-        cx.simulate_keystrokes("b");
-        assert_ne!(focused(cx), Some(pane), "b opened the reject note");
+        cx.simulate_keystrokes("shift-b");
+        assert_ne!(focused(cx), Some(pane), "Shift+B opened the reject note");
     });
 }
 
@@ -1601,7 +1611,10 @@ fn braces_jump_between_the_detail_panes_sections() {
         settle(cx);
         let first = y(cx);
         assert!(first > 0.0, "}} goes to the first heading: {first}");
-        cx.simulate_keystrokes("j j {");
+        cx.simulate_keystrokes("j j");
+        let below = y(cx);
+        cx.simulate_keystrokes("{");
+        assert!(below > first, "{below} {first}");
         assert_eq!(y(cx), first, "{{ goes back to this section's heading");
         cx.simulate_keystrokes("{");
         assert_eq!(y(cx), first, "nothing before the first heading");
@@ -1694,7 +1707,15 @@ fn the_character_cursor_moves_over_the_text_and_v_y_copy_it() {
         open_detail(&ws, pabrica_core::EntityRef::Row(id), cx);
         let pane = ws.read_with(cx, |w, _| w.detail.as_ref().unwrap().0.clone());
         let caret = |cx: &mut VisualTestContext| pane.read_with(cx, |p, _| p.caret());
-        let (start, _) = caret(cx).expect("the cursor sits on the description");
+        // Down from the chips to the description.
+        for _ in 0..20 {
+            if caret(cx).unwrap().0.doc == "row-body" {
+                break;
+            }
+            cx.simulate_keystrokes("j 0");
+            settle(cx);
+        }
+        let (start, _) = caret(cx).unwrap();
         assert_eq!((start.doc.as_ref(), start.at), ("row-body", 0));
         cx.simulate_keystrokes("l l");
         assert_eq!(caret(cx).unwrap().0.at, 2, "l moves a character");

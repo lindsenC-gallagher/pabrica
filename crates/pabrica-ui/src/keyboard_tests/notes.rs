@@ -170,7 +170,7 @@ fn b_after_esc_sends_the_note_back_once() {
         let mut sent = Vec::new();
         for _ in 0..3 {
             assert!(sent.is_empty());
-            s.keys("b", cx);
+            s.keys(super::back_key(cx), cx);
             sent = s.sent();
             if !sent.is_empty() {
                 break;

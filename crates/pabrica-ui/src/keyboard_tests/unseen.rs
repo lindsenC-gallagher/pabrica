@@ -306,7 +306,8 @@ fn review() -> (FakeState, TaskId) {
 fn a_and_b_press_the_buttons_of_a_review_only_when_they_show() {
     on_task(review, |_, pane, seen, cx| {
         let done = || sent(seen, "task.close") + sent(seen, "task.reopen");
-        for key in ["a", "b"] {
+        let back = super::back_key(cx);
+        for key in ["a", back] {
             pane.update(cx, |p, cx| p.set_tab(1, cx));
             settle(cx);
             press(key, cx);
@@ -418,14 +419,15 @@ fn b_on_a_signoff_shows_the_box_and_keeps_the_note_in_it() {
             let text = |cx: &mut VisualTestContext| pane.read_with(cx, |p, cx| p.reject_note(cx));
             pane.update(cx, |p, cx| p.set_tab(1, cx));
             settle(cx);
-            press("b", cx);
+            let back = super::back_key(cx);
+            press(back, cx);
             assert_eq!(text(cx), None, "no box that I cannot see");
-            press("b", cx);
+            press(back, cx);
             cx.simulate_input("too risky");
             // Out of the box, as a click on the pane does.
             cx.update(|window, cx| window.focus(&pane.focus_handle(cx), cx));
             settle(cx);
-            press("b", cx);
+            press(back, cx);
             assert_eq!(text(cx).as_deref(), Some("too risky"));
             cx.simulate_input(".");
             assert_eq!(

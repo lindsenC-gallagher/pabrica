@@ -161,6 +161,38 @@ fn a_hold_asks_about_the_agent_on_the_row_and_stops_it_only_by_alt_s() {
 }
 
 #[test]
+fn a_stop_that_fails_says_so() {
+    use gpui_component::WindowExt as _;
+    each_style(|_, work, style, cx| {
+        let row = work[0].2.clone();
+        hold(true, &row, cx);
+        // The engine answers all but the stop.
+        let (engine, inbox) = pabrica_core::EngineHandle::channel();
+        let to = cx.read_global(|e: &TestEngine, _| e.0.clone());
+        std::thread::spawn(move || {
+            for e in inbox.requests.iter() {
+                let _ = e.reply.send(match e.command {
+                    Command::SessionStop { .. } => {
+                        Err(pabrica_core::EngineError::not_found("session ses_x"))
+                    }
+                    c => to.call_blocking(c),
+                });
+            }
+        });
+        cx.update(|window, cx| crate::running::ask(engine, Some(row), window, cx));
+        settle(cx);
+        settle_question(cx);
+        assert!(dialog_open(cx), "{style}");
+        let said = |cx: &mut VisualTestContext| cx.update(|w, cx| w.notifications(cx).len());
+        let before = said(cx);
+        cx.simulate_keystrokes("alt-s");
+        settle(cx);
+        assert!(!dialog_open(cx), "{style}");
+        assert_eq!(said(cx), before + 1, "{style}: the error shows");
+    });
+}
+
+#[test]
 fn a_pause_asks_once_for_all_agents_and_stops_them_all() {
     each_style(|_, work, style, cx| {
         pause_by_key(style, cx);

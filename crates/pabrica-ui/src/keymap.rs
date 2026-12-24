@@ -1873,6 +1873,39 @@ pub static VIM_SHORTCUTS: &[Shortcut] = &[
         "Search: leave the text box (j/k move, Esc closes)",
         false,
     ),
+    // `b` and `e` are vim's word keys in the detail pane, so what they did there moves.
+    s(
+        "b",
+        Some(DETAIL),
+        || Box::new(crate::detail::caret::WordPrev),
+        VIM_GROUP,
+        "Detail pane: back to the start of the word",
+        false,
+    ),
+    s(
+        "e",
+        Some(DETAIL),
+        || Box::new(crate::detail::caret::WordEnd),
+        VIM_GROUP,
+        "Detail pane: to the end of the word",
+        false,
+    ),
+    s(
+        "i",
+        Some(DETAIL),
+        || Box::new(detail::Edit),
+        VIM_GROUP,
+        "Detail pane: edit the title or the description",
+        false,
+    ),
+    s(
+        "shift-b",
+        Some(DETAIL),
+        || Box::new(detail::SendBack),
+        VIM_GROUP,
+        "Detail pane: send back, reject or dismiss",
+        false,
+    ),
 ];
 
 /// A default key vim style takes for itself; the action moves to the leader menu.
@@ -2084,7 +2117,8 @@ pub fn apply(raw: &BTreeMap<String, String>, style: KeymapStyle, cx: &mut App) -
             .iter()
             .map(|s| KeyBinding::load(s.keys, (s.action)(), predicate(s), false, None, cx));
         let vim: Vec<_> = moved.chain(modifiers).chain(vim).flatten().collect();
-        added.extend(vim.into_iter().map(|b| b.with_meta(OVERRIDE)));
+        let vim = vim.into_iter().chain(crate::detail::caret::vim_bindings());
+        added.extend(vim.map(|b| b.with_meta(OVERRIDE)));
     }
     cx.clear_key_bindings();
     let quiet = crate::ask::quiet_keys();
@@ -2257,7 +2291,7 @@ mod tests {
             KeyBindingContextPredicate::parse(c).unwrap_or_else(|_| panic!("bad context {c}"));
             // The board's own context ends at its boxes.
             if c == "Board" {
-                assert!(seen.insert(s.keys), "{} twice", s.keys);
+                assert!(seen.insert((c, s.keys)), "{} twice", s.keys);
                 continue;
             }
             assert!(
@@ -2268,7 +2302,7 @@ mod tests {
             if !s.keys.starts_with("ctrl-") && c != SEARCH_BOX {
                 assert!(c.contains("!Input"), "{} reaches text boxes", s.keys);
             }
-            assert!(seen.insert(s.keys), "{} twice", s.keys);
+            assert!(seen.insert((c, s.keys)), "{} twice in {c}", s.keys);
         }
     }
 

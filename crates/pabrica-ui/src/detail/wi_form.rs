@@ -1,6 +1,7 @@
 //! The Work item tab, laid out like the Azure DevOps work item form: a coloured header with the
 //! title, people, tags and the State / Area grid, then Description, Details and Links columns.
 
+use super::caret::words;
 use gpui::{Context, Div, Hsla, IntoElement, ParentElement, Styled, div, px};
 use gpui_component::{ActiveTheme, h_flex, v_flex};
 use pabrica_core::{EntityRef, WorkItemField, WorkItemLink};
@@ -57,7 +58,7 @@ fn grid_line(label: &'static str, value: impl IntoElement, cx: &Context<DetailPa
                 .w(gpui::rems(5.25))
                 .flex_shrink_0()
                 .text_color(cx.theme().muted_foreground)
-                .child(label),
+                .child(words(label)),
         )
         .child(value)
 }
@@ -111,7 +112,10 @@ pub(super) fn wi_view(pane: &DetailPane, cx: &mut Context<DetailPane>) -> impl I
         people = people.child(
             div()
                 .text_color(theme.muted_foreground)
-                .child(format!("💬 {n} comment{}", if n == 1 { "" } else { "s" })),
+                .child(words(format!(
+                    "💬 {n} comment{}",
+                    if n == 1 { "" } else { "s" }
+                ))),
         );
     }
     for t in tags {
@@ -185,7 +189,7 @@ pub(super) fn wi_view(pane: &DetailPane, cx: &mut Context<DetailPane>) -> impl I
                 div()
                     .text_xl()
                     .font_weight(gpui::FontWeight::SEMIBOLD)
-                    .child(snap.title.clone()),
+                    .child(words(snap.title.clone())),
             )
             .child(people)
             .child(grid)
@@ -193,10 +197,10 @@ pub(super) fn wi_view(pane: &DetailPane, cx: &mut Context<DetailPane>) -> impl I
                 div()
                     .text_xs()
                     .text_color(theme.muted_foreground)
-                    .child(format!(
+                    .child(words(format!(
                         "Updated {}",
                         crate::local_time(snap.updated_at, "%Y-%m-%d %H:%M")
-                    )),
+                    ))),
             ),
     );
     let Some(d) = d else {
@@ -258,9 +262,9 @@ pub(super) fn wi_view(pane: &DetailPane, cx: &mut Context<DetailPane>) -> impl I
                         div()
                             .text_xs()
                             .text_color(theme.muted_foreground)
-                            .child(f.label.clone()),
+                            .child(words(f.label.clone())),
                     )
-                    .child(div().min_w_0().child(f.value.clone())),
+                    .child(div().min_w_0().child(words(f.value.clone()))),
             );
         }
     }

@@ -753,6 +753,8 @@ fn a_note_goes_to_the_agent_while_a_reply_waits_and_not_while_it_is_posted() {
 fn keys_after_a_text_box_never_post_by_accident() {
     use crate::keymap::KeymapStyle;
     for style in [KeymapStyle::Vim, KeymapStyle::Default] {
+        let vim = style == KeymapStyle::Vim;
+        let (edit, back) = if vim { ("i", "shift-b") } else { ("e", "b") };
         for note in [false, true] {
             let (state, target) = reply_waits();
             on_pane(state, target, move |engine, pane, cx| {
@@ -766,7 +768,7 @@ fn keys_after_a_text_box_never_post_by_accident() {
                 };
                 let draft = pane.read_with(cx, in_box);
                 pane.update_in(cx, |p, window, cx| window.focus(&p.focus, cx));
-                keys(if note { "shift-r" } else { "e" }, cx);
+                keys(if note { "shift-r" } else { edit }, cx);
                 // In a box the letters are text.
                 keys("a b shift-r", cx);
                 pane.update_in(cx, |p, _, cx| {
@@ -788,14 +790,14 @@ fn keys_after_a_text_box_never_post_by_accident() {
                     refuse(p);
                 });
                 keys("escape", cx);
-                for key in ["a", "b"] {
+                for key in ["a", back] {
                     keys(key, cx);
                     pane.update(cx, |p, _| {
                         assert_eq!(p.error, None, "{style:?}: {key} sent nothing");
                         let said = p.status.clone().unwrap_or_default();
                         assert!(said.contains("left a text box"), "{style:?}: {said}");
                     });
-                    keys(if note { "shift-r" } else { "e" }, cx);
+                    keys(if note { "shift-r" } else { edit }, cx);
                     keys("escape", cx);
                 }
                 keys("a", cx);

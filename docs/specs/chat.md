@@ -223,11 +223,11 @@ Tests: `my_claude_ask_on_a_work_item_is_drafted_and_waits_for_my_post`, `on_a_yo
 
 **Where it posts (2026-12-23).** Every open card says above **Post** where it goes: "Posts to cc-workspaces#490" or "Posts to AB#1234", with the full name in the tooltip. It is the chat's own subject, the one `take_for_posting` uses, even when another PR is on screen. Test: `a_card_names_where_it_posts_not_what_is_on_screen`.
 
-**Plain words.** Every open card has a **Plain words** button. It rejects the card and asks Claude for the draft again, rewritten by the unslop rules gh-plus used, as a new card of the same kind.
+**Plain words.** Every open card has a **Plain words** button. It rejects the card and asks Claude for the draft again, rewritten by the unslop rules gh-plus used, as a new card of the same kind. Its key is `Alt+U`, and Reject is `Alt+R` (2026-12-24).
 
 Tests: `detail::checks` tests (ids, prompts, warnings), `chat::plain_words_tests`.
 - **Links by key (2026-12-21):** with the panel (not its box) focused, `g x` lists the transcript's links; `Enter` or a number opens one through the same path a click takes. Test: `g_x_in_the_chat_transcript_lists_its_links`.
-- **Model and effort by key (2026-12-21):** with the panel (not its box) focused, `m` picks the next model and `e` the next effort, as the pickers under the box do; their tooltips say so. Test: `m_and_e_pick_the_chat_model_and_effort`.
+- **Model and effort by key (2026-12-21):** with the panel (not its box) focused, `m` picks the next model and `Alt+E` the next effort (`e` until 2026-12-24, now the end of a word in vim style), as the pickers under the box do; their tooltips say so. Test: `m_and_e_pick_the_chat_model_and_effort`.
 - **Header tooltips and a named chip (2026-12-22):** the header buttons say what they do on hover: "Your chats", "New chat" with its shortcut, Big view with its shortcut, and "Close  Esc". The context chip names a row, task or todo by short ref and title ("Row R28 · Fix login", cut to fit) instead of its raw id: the shell fills the new `ScreenContext::focus_label` from the board or the Todo page. Test: `context_label` cases in `chat.rs`.
 - **Keyboard cursor by element (2026-12-22):** with the panel focused (not its box), `j`/`k` (and `g g`, `G`, `Ctrl+D`/`Ctrl+U`) step through the panel's parts instead of transcript lines. The order is the header buttons, the text box, then each message with its tool lines and links (`chat::stops`). `Enter` acts on the stop: it presses a header button (the chat list opens as a picker), types in the box, or opens the link. `i` in vim style still goes to the box. A tool line's Allow stays a click on purpose. Test: `the_chat_cursor_steps_buttons_box_then_messages_and_enter_types_in_the_box`.
 

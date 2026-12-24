@@ -251,3 +251,50 @@ fn no_question_has_a_plain_key_or_enter_for_a_risky_answer() {
     }
     assert!(questions >= 13, "only {questions} found");
 }
+
+#[test]
+fn the_text_of_a_question_has_the_block_cursor_in_vim_style_only() {
+    use crate::keymap::KeymapStyle;
+    for style in [KeymapStyle::Vim, KeymapStyle::Default] {
+        let mut app = TestAppContext::single();
+        let cx = window(&mut app);
+        let text = Text::default();
+        let shown = text.clone();
+        cx.update(|window, cx| {
+            crate::keymap::bind(cx);
+            crate::keymap::apply(&Default::default(), style, cx);
+            let opened = cx.background_executor().now();
+            window.open_alert_dialog(cx, move |alert, _, cx| {
+                let lines =
+                    || (0..40).map(|i| crate::detail::caret::words(format!("line {i} ends")));
+                let body = long_text(&shown, px(100.), cx, |_| v_flex().children(lines()));
+                let alert = alert.title("Sure?").description(body);
+                answers_from(alert, vec![Answer::cancel("a-cancel")], opened, &shown)
+            });
+        });
+        cx.run_until_parked();
+        cx.executor().advance_clock(Duration::from_secs(1));
+        cx.run_until_parked();
+        let press = |keys: &str, cx: &mut VisualTestContext| {
+            cx.simulate_keystrokes(keys);
+            cx.run_until_parked();
+            text.chars.borrow().at.clone()
+        };
+        if style == KeymapStyle::Default {
+            assert_eq!(press("j w", cx), None);
+            assert!(text.scroll.offset().y < px(0.), "j scrolls as before");
+            continue;
+        }
+        let at = press("j w e", cx).unwrap();
+        assert!(at.doc.ends_with("line 1 ends"), "{at:?}");
+        assert_eq!(at.at, 10, "the last letter of the third word");
+        assert_eq!(text.scroll.offset().y, px(0.));
+        let at = press("shift-g", cx).unwrap();
+        assert!(at.doc.ends_with("line 39 ends"), "{at:?}");
+        assert!(
+            text.scroll.offset().y < px(0.),
+            "the text follows the cursor"
+        );
+        assert!(is_open(cx), "the keys answer nothing");
+    }
+}

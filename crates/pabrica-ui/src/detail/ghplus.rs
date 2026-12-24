@@ -1,6 +1,7 @@
 //! gh-plus on the PR pane: the skill buttons, the review's findings, the summary page, the
 //! changed specs, and other-language translation files folded away.
 
+use super::caret::words;
 use gpui::{
     Context, Div, InteractiveElement, ParentElement, StatefulInteractiveElement, Styled, div,
 };
@@ -240,7 +241,7 @@ pub(super) fn ghplus_view(pane: &DetailPane, pr: &EntityRef, cx: &mut Context<De
             div()
                 .text_xs()
                 .text_color(theme.muted_foreground)
-                .child(note.clone()),
+                .child(words(note.clone())),
         );
     }
 
@@ -262,7 +263,7 @@ pub(super) fn ghplus_view(pane: &DetailPane, pr: &EntityRef, cx: &mut Context<De
                         .max_w_full()
                         .text_sm()
                         .font_weight(gpui::FontWeight::SEMIBOLD)
-                        .child(it.title.clone()),
+                        .child(words(it.title.clone())),
                 );
             if !it.location.is_empty() {
                 head = head.child(
@@ -276,7 +277,7 @@ pub(super) fn ghplus_view(pane: &DetailPane, pr: &EntityRef, cx: &mut Context<De
                     .id(("pr-finding", i))
                     .gap_0p5()
                     .child(head)
-                    .child(div().text_sm().child(it.problem.clone()))
+                    .child(div().text_sm().child(words(it.problem.clone())))
                     .child(h_flex().child(ask_button(
                         ("pr-finding-draft", i),
                         "Draft comment",
@@ -314,13 +315,13 @@ pub(super) fn ghplus_view(pane: &DetailPane, pr: &EntityRef, cx: &mut Context<De
                         div()
                             .text_xs()
                             .text_color(theme.success)
-                            .child(format!("+{}", f.added)),
+                            .child(words(format!("+{}", f.added))),
                     )
                     .child(
                         div()
                             .text_xs()
                             .text_color(theme.danger)
-                            .child(format!("-{}", f.removed)),
+                            .child(words(format!("-{}", f.removed))),
                     ),
             );
             if open {
@@ -338,7 +339,7 @@ pub(super) fn ghplus_view(pane: &DetailPane, pr: &EntityRef, cx: &mut Context<De
                                 Some(b'-') => theme.danger,
                                 _ => theme.foreground,
                             };
-                            div().text_color(c).child(l.to_owned())
+                            div().text_color(c).child(words(l.to_owned()))
                         })),
                 );
             }
@@ -386,7 +387,7 @@ fn muted_line(text: &str, cx: &Context<DetailPane>) -> Div {
     div()
         .text_xs()
         .text_color(cx.theme().muted_foreground)
-        .child(text.to_owned())
+        .child(words(text.to_owned()))
 }
 
 #[cfg(test)]

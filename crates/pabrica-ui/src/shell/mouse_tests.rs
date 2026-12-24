@@ -99,12 +99,72 @@ fn a_card_dragged_to_a_column_asks_the_engine_to_move_it() {
     });
 }
 
+/// In a window too low for all pages, the wheel and the keys bring the pins into view.
+#[test]
+fn pins_below_the_edge_are_reached_by_wheel_and_by_key() {
+    use crate::keymap::KeymapStyle;
+    big_stack(|| {
+        for style in [KeymapStyle::Vim, KeymapStyle::Default] {
+            for h in [900., 700.] {
+                let mut app = gpui::TestAppContext::single();
+                let (ws, cx) = open(&mut app);
+                cx.update(|_, cx| crate::keymap::apply(&Default::default(), style, cx));
+                cx.simulate_resize(gpui::size(px(1400.), px(h)));
+                let sidebar = ws.read_with(cx, |w, _| w.sidebar.clone());
+                sidebar.update(cx, |s, cx| s.pin_for_test(&["a", "b", "c"], cx));
+                settle(cx);
+                let shows = |cx: &mut VisualTestContext| {
+                    settle(cx);
+                    let view = sidebar.read_with(cx, |s, _| s.recent_view());
+                    let pin = at("pin-2".into(), cx);
+                    pin.top() >= view.top() - px(1.) && pin.bottom() <= view.bottom() + px(1.)
+                };
+                let view = sidebar.read_with(cx, |s, _| s.recent_view().center());
+                let wheel = |y: f32, cx: &mut VisualTestContext| {
+                    cx.simulate_event(gpui::ScrollWheelEvent {
+                        position: view,
+                        delta: gpui::ScrollDelta::Pixels(point(px(0.), px(y))),
+                        ..Default::default()
+                    });
+                };
+                assert!(!shows(cx), "{h}: not in view at the start");
+                for _ in 0..100 {
+                    if !shows(cx) {
+                        wheel(-20., cx);
+                    }
+                }
+                assert!(
+                    shows(cx),
+                    "{h}: by wheel: {:?} in {:?}",
+                    at("pin-2".into(), cx),
+                    sidebar.read_with(cx, |s, _| s.recent_view())
+                );
+                wheel(3000., cx);
+                assert!(!shows(cx));
+                cx.dispatch_action(crate::keymap::FocusSidebar);
+                let down = if style == KeymapStyle::Vim {
+                    "j"
+                } else {
+                    "down"
+                };
+                for _ in 0..40 {
+                    if !shows(cx) {
+                        cx.simulate_keystrokes(down);
+                    }
+                }
+                assert!(shows(cx), "{h}: by key in {style:?}");
+            }
+        }
+    });
+}
+
 #[test]
 fn a_dragged_pin_takes_the_place_it_is_dropped_on() {
     big_stack(|| {
         let mut app = gpui::TestAppContext::single();
         let (ws, cx) = open(&mut app);
-        cx.simulate_resize(gpui::size(px(1400.), px(900.)));
+        // At 900 the pins are below the edge of the pages, and a drag does not scroll them.
+        cx.simulate_resize(gpui::size(px(1400.), px(1000.)));
         let sidebar = ws.read_with(cx, |w, _| w.sidebar.clone());
         sidebar.update(cx, |s, cx| s.pin_for_test(&["a", "b", "c"], cx));
         settle(cx);
