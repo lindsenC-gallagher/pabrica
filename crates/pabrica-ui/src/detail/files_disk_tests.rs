@@ -1275,6 +1275,79 @@ fn a_click_on_a_files_button_works_and_leaves_the_keys_in_the_text() {
 }
 
 #[test]
+fn a_tree_of_5000_rows_builds_the_rows_in_view_and_keeps_the_cursor_there() {
+    use crate::keymap::KeymapStyle;
+    for style in [KeymapStyle::Vim, KeymapStyle::Default] {
+        with_tab(b"one\n", move |tab, cx| {
+            cx.update(|_, cx| crate::keymap::apply(&Default::default(), style, cx));
+            let rows = |skip: usize| -> Vec<TreeRow> {
+                (skip..5000)
+                    .map(|i| TreeRow {
+                        depth: 0,
+                        path: format!("f{i:04}.txt").into(),
+                        dir: false,
+                        ignored: false,
+                    })
+                    .collect()
+            };
+            tab.files.update_in(cx, |f, w, cx| {
+                f.set_tree(rows(0));
+                w.focus(&f.tree_focus, cx);
+                cx.notify();
+            });
+            let cursor = |cx: &mut VisualTestContext| {
+                cx.run_until_parked();
+                cx.update(|w, cx| w.draw(cx).clear(cx));
+                let at = tab.files.read_with(cx, |f, _| f.tree_cursor);
+                let view = tab
+                    .files
+                    .read_with(cx, |f, _| f.tree_scroll.0.borrow().base_handle.bounds());
+                let id: &'static str = format!("file-row-{at}").leak();
+                let row = cx
+                    .debug_bounds(id)
+                    .unwrap_or_else(|| panic!("{id} is not built"));
+                assert!(
+                    row.top() >= view.top() && row.bottom() <= view.bottom(),
+                    "{at} is out of view: {row:?} in {view:?}"
+                );
+                at
+            };
+            assert_eq!(cursor(cx), 0);
+            assert!(
+                cx.debug_bounds("file-row-200").is_none(),
+                "built out of view"
+            );
+            for _ in 0..60 {
+                cx.simulate_keystrokes("j");
+            }
+            assert_eq!(cursor(cx), 60);
+            cx.simulate_keystrokes("ctrl-d down k");
+            assert_eq!(cursor(cx), 70);
+            cx.simulate_keystrokes("shift-g");
+            assert_eq!(cursor(cx), 4999, "{style:?}");
+            cx.simulate_keystrokes("k ctrl-u");
+            assert_eq!(cursor(cx), 4988);
+            // Rows above it go: the cursor is on the same file.
+            tab.files.update(cx, |f, cx| {
+                f.set_tree(rows(4000));
+                cx.notify();
+            });
+            assert_eq!(cursor(cx), 988);
+            cx.simulate_keystrokes("g g");
+            assert_eq!(cursor(cx), 0, "{style:?}");
+            // The two files of the folder itself.
+            tab.files.update(cx, |f, cx| f.rebuild_tree(cx));
+            settle(&tab, cx);
+            assert_eq!(cursor(cx), 0);
+            let at = cx.debug_bounds("file-row-1").unwrap().center();
+            cx.simulate_click(at, gpui::Modifiers::default());
+            settle(&tab, cx);
+            assert_eq!(cursor(cx), 1, "a click takes the cursor along");
+        });
+    }
+}
+
+#[test]
 fn vim_w_asks_as_well() {
     for keys in [": w enter", ": w q enter"] {
         with_tab(b"one\n", move |tab, cx| {

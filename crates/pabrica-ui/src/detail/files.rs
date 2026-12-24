@@ -420,7 +420,7 @@ pub struct FilesView {
     selected: Option<PathBuf>,
     editor: Option<Entity<EditorState>>,
     note: Option<String>,
-    tree_scroll: ScrollHandle,
+    tree_scroll: gpui::UniformListScrollHandle,
     /// The tree when it has the keys, its cursor row, and where Esc hands them back.
     pub(crate) tree_focus: gpui::FocusHandle,
     pub(super) tree_cursor: usize,
@@ -519,6 +519,9 @@ impl FilesView {
                 KeyBinding::new("enter", TreeOpen, Some(TREE)),
                 KeyBinding::new("h", TreeClose, Some(TREE)),
                 KeyBinding::new("escape", TreeLeave, Some(TREE)),
+            ]);
+            cx.bind_keys(crate::keymap::jump_bindings(TREE));
+            cx.bind_keys([
                 KeyBinding::new("down", QuickNext, Some(QUICK)),
                 KeyBinding::new("up", QuickPrev, Some(QUICK)),
                 KeyBinding::new("enter", QuickPick, Some(QUICK)),
@@ -622,7 +625,7 @@ impl FilesView {
             selected: None,
             editor: None,
             note: None,
-            tree_scroll: ScrollHandle::new(),
+            tree_scroll: Default::default(),
             tree_focus: cx.focus_handle(),
             tree_cursor: 0,
             leave_to: None,
@@ -792,10 +795,15 @@ impl FilesView {
         window.focus(&self.tree_focus, cx);
     }
 
+    fn show_tree_cursor(&self) {
+        self.tree_scroll
+            .scroll_to_item(self.tree_cursor, gpui::ScrollStrategy::Nearest);
+    }
+
     fn tree_step(&mut self, by: isize, cx: &mut Context<Self>) {
         let last = self.tree.len().saturating_sub(1);
         self.tree_cursor = self.tree_cursor.saturating_add_signed(by).min(last);
-        self.tree_scroll.scroll_to_item(self.tree_cursor);
+        self.show_tree_cursor();
         cx.notify();
     }
 
@@ -821,6 +829,7 @@ impl FilesView {
             (self.tree.iter()).position(|r| Some(r.path.as_path()) == row.path.parent())
         {
             self.tree_cursor = i;
+            self.show_tree_cursor();
         }
         cx.notify();
     }
@@ -862,6 +871,18 @@ impl FilesView {
         cx.notify();
     }
 
+    /// The cursor is kept on its row, wherever that is now.
+    fn set_tree(&mut self, rows: Vec<TreeRow>) {
+        let was = self.tree.get(self.tree_cursor).map(|r| r.path.clone());
+        let at = (rows.iter()).position(|r| Some(&r.path) == was.as_ref());
+        let at = at.unwrap_or(self.tree_cursor.min(rows.len().saturating_sub(1)));
+        self.tree = rows;
+        if at != self.tree_cursor {
+            self.tree_cursor = at;
+            self.show_tree_cursor();
+        }
+    }
+
     /// Reads the tree on the background executor, then shows it.
     fn rebuild_tree(&mut self, cx: &mut Context<Self>) {
         let Some(root) = self.root.clone() else {
@@ -873,7 +894,7 @@ impl FilesView {
                 .background_spawn(async move { tree_rows(&root, &open) })
                 .await;
             let _ = this.update(cx, |v, cx| {
-                v.tree = rows;
+                v.set_tree(rows);
                 cx.notify();
             });
         }));
@@ -1921,6 +1942,78 @@ pub fn file_icon(name: &str, dir: bool, open: bool) -> (gpui_kit_assets::IconNam
     }
 }
 
+impl FilesView {
+    fn render_tree_row(
+        &self,
+        i: usize,
+        keyed: bool,
+        cx: &mut Context<Self>,
+    ) -> Option<gpui::AnyElement> {
+        let row = self.tree.get(i)?.clone();
+        let theme = cx.theme().clone();
+        let name = row
+            .path
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        let open = self.open.contains(&row.path);
+        let chevron = match (row.dir, open) {
+            (true, true) => Some(gpui_kit_assets::IconName::ChevronDown),
+            (true, false) => Some(gpui_kit_assets::IconName::ChevronRight),
+            _ => None,
+        };
+        let (icon, tint) = file_icon(&name, row.dir, open);
+        let tint = match tint {
+            Tint::Code => theme.info,
+            Tint::Data => theme.warning,
+            Tint::Doc => theme.success,
+            Tint::Plain => theme.muted_foreground,
+        };
+        let picked = self.selected.as_ref() == Some(&row.path);
+        let here = self.tree_cursor == i;
+        let mark = self
+            .changes
+            .tree_mark(&self.rel(&row.path).replace('\\', "/"), row.dir, &theme);
+
+        Some(
+            h_flex()
+                .id(("file", i))
+                .debug_selector(move || format!("file-row-{i}"))
+                .w_full()
+                // The list needs every row to be as high as the first.
+                .flex_none()
+                .h(gpui::rems(1.5))
+                .gap_1()
+                .pl(px(4.0 + 14.0 * row.depth as f32))
+                .pr_2()
+                .text_sm()
+                .cursor_pointer()
+                .when(picked, |d| d.bg(theme.accent))
+                .map(|d| crate::theme::keyboard_cursor(d, here, keyed, cx))
+                .hover(|s| s.bg(theme.secondary_hover))
+                .child(div().flex_none().w(px(14.0)).children(
+                    chevron.map(|c| Icon::new(c).xsmall().text_color(theme.muted_foreground)),
+                ))
+                .child(Icon::new(icon).small().text_color(tint))
+                .when(row.ignored, |d| d.text_color(theme.muted_foreground))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .truncate()
+                        .when_some(mark.as_ref(), |d, (_, c)| d.text_color(*c))
+                        .child(SharedString::from(name)),
+                )
+                .children(mark.map(|(m, c)| div().flex_none().text_xs().text_color(c).child(m)))
+                .on_click(cx.listener(move |v, ev: &gpui::ClickEvent, window, cx| {
+                    v.tree_cursor = i;
+                    v.click(&row, ev.click_count() > 1, window, cx)
+                }))
+                .into_any_element(),
+        )
+    }
+}
+
 impl Render for FilesView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme().clone();
@@ -1937,66 +2030,6 @@ impl Render for FilesView {
                 None => "Getting the row's folder ready…".into(),
             };
             return div().size_full().child(muted(text)).into_any_element();
-        }
-        let tree_keyed = self.tree_focus.is_focused(window);
-        let mut list = v_flex().py_1();
-        for (i, row) in self.tree.iter().cloned().enumerate() {
-            let name = row
-                .path
-                .file_name()
-                .map(|n| n.to_string_lossy().into_owned())
-                .unwrap_or_default();
-            let open = self.open.contains(&row.path);
-            let chevron = match (row.dir, open) {
-                (true, true) => Some(gpui_kit_assets::IconName::ChevronDown),
-                (true, false) => Some(gpui_kit_assets::IconName::ChevronRight),
-                _ => None,
-            };
-            let (icon, tint) = file_icon(&name, row.dir, open);
-            let tint = match tint {
-                Tint::Code => theme.info,
-                Tint::Data => theme.warning,
-                Tint::Doc => theme.success,
-                Tint::Plain => theme.muted_foreground,
-            };
-            let picked = self.selected.as_ref() == Some(&row.path);
-            let here = self.tree_cursor == i;
-            let mark =
-                self.changes
-                    .tree_mark(&self.rel(&row.path).replace('\\', "/"), row.dir, &theme);
-            let r = row.clone();
-            list = list.child(
-                h_flex()
-                    .id(("file", i))
-                    // A fixed height, so a short pane scrolls the tree rather than squashing it.
-                    .flex_none()
-                    .h(gpui::rems(1.5))
-                    .gap_1()
-                    .pl(px(4.0 + 14.0 * row.depth as f32))
-                    .pr_2()
-                    .text_sm()
-                    .cursor_pointer()
-                    .when(picked, |d| d.bg(theme.accent))
-                    .map(|d| crate::theme::keyboard_cursor(d, here, tree_keyed, cx))
-                    .hover(|s| s.bg(theme.secondary_hover))
-                    .child(div().flex_none().w(px(14.0)).children(
-                        chevron.map(|c| Icon::new(c).xsmall().text_color(theme.muted_foreground)),
-                    ))
-                    .child(Icon::new(icon).small().text_color(tint))
-                    .when(row.ignored, |d| d.text_color(theme.muted_foreground))
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .truncate()
-                            .when_some(mark.as_ref(), |d, (_, c)| d.text_color(*c))
-                            .child(SharedString::from(name)),
-                    )
-                    .children(mark.map(|(m, c)| div().flex_none().text_xs().text_color(c).child(m)))
-                    .on_click(cx.listener(move |v, ev: &gpui::ClickEvent, window, cx| {
-                        v.click(&r, ev.click_count() > 1, window, cx)
-                    })),
-            );
         }
         let body = match (&self.editor, &self.note) {
             (Some(state), _) => {
@@ -2202,16 +2235,29 @@ impl Render for FilesView {
                 v_flex()
                     .track_focus(&self.tree_focus)
                     .key_context(TREE)
+                    .map(|d| {
+                        crate::keymap::on_jumps(d, cx, |v, j, _, cx| v.tree_step(j.delta(), cx))
+                    })
                     .w(px(260.0))
                     .h_full()
                     .flex_none()
                     .border_r_1()
                     .border_color(theme.border)
                     .children(changed)
-                    .child(crate::hover_scroll::hover_scroll_list(
+                    .child(crate::hover_scroll::hover_scroll_rows(
                         "files-tree",
                         &self.tree_scroll,
-                        list,
+                        // Only the rows in view are built: a repo can have thousands open.
+                        gpui::uniform_list(
+                            "files-tree",
+                            self.tree.len(),
+                            cx.processor(|v, rows: std::ops::Range<usize>, window, cx| {
+                                let keyed = v.tree_focus.is_focused(window);
+                                rows.filter_map(|i| v.render_tree_row(i, keyed, cx))
+                                    .collect::<Vec<_>>()
+                            }),
+                        )
+                        .py_1(),
                     )),
             )
             .child(

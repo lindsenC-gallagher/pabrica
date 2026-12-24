@@ -3,9 +3,9 @@
 
 use gpui::{
     InteractiveElement, IntoElement, ParentElement, ScrollHandle, SharedString,
-    StatefulInteractiveElement, Styled, div, px,
+    StatefulInteractiveElement, Styled, UniformList, UniformListScrollHandle, div, px,
 };
-use gpui_component::scroll::{Scrollbar, ScrollbarMode};
+use gpui_component::scroll::{Scrollbar, ScrollbarHandle, ScrollbarMode};
 
 /// Width kept free on the right for the scrollbar.
 pub const GUTTER: f32 = 8.0;
@@ -21,6 +21,30 @@ pub fn hover_scroll(
 
 /// [`hover_scroll`] that scrolls `list` itself, so `handle.scroll_to_item(i)` finds its child `i`.
 pub fn hover_scroll_list(id: &'static str, handle: &ScrollHandle, list: gpui::Div) -> gpui::Div {
+    let list = (list.id(id).size_full().overflow_y_scroll())
+        .track_scroll(handle)
+        .pr(px(GUTTER));
+    area(id, handle, list)
+}
+
+/// [`hover_scroll_list`] for a list that builds only the rows in view.
+pub fn hover_scroll_rows(
+    id: &'static str,
+    handle: &UniformListScrollHandle,
+    list: UniformList,
+) -> gpui::Div {
+    area(
+        id,
+        handle,
+        list.size_full().track_scroll(handle).pr(px(GUTTER)),
+    )
+}
+
+fn area(
+    id: &'static str,
+    handle: &(impl ScrollbarHandle + Clone),
+    list: impl IntoElement,
+) -> gpui::Div {
     let group = SharedString::from(id);
     div()
         .relative()
@@ -29,13 +53,7 @@ pub fn hover_scroll_list(id: &'static str, handle: &ScrollHandle, list: gpui::Di
         .h_full()
         .min_h(px(0.0))
         .group(group.clone())
-        .child(
-            list.id(id)
-                .size_full()
-                .overflow_y_scroll()
-                .track_scroll(handle)
-                .pr(px(GUTTER)),
-        )
+        .child(list)
         .child(
             div()
                 .absolute()
