@@ -245,6 +245,42 @@ pub fn pick_at(text: &str, parsed: &ParsedLine, byte: usize) -> Option<Pick> {
     })
 }
 
+/// Every value of a line that a right-click could be on: the fields first, then the words.
+pub fn picks(text: &str, parsed: &ParsedLine) -> Vec<Pick> {
+    let tokens = parsed.tokens.iter().map(|t| t.start as usize);
+    let words = text
+        .char_indices()
+        .filter(|&(i, c)| !c.is_whitespace() && !text[..i].ends_with(|p: char| !p.is_whitespace()));
+    let starts = tokens.chain(words.map(|(i, _)| i));
+    let mut out: Vec<Pick> = Vec::new();
+    for pick in starts.filter_map(|at| pick_at(text, parsed, at)) {
+        let seen = |p: &Pick| match &pick.field {
+            Some(_) => p.field == pick.field,
+            None => p.word == pick.word,
+        };
+        // One letter or a dash is no value.
+        if pick.word.chars().count() > 1 && !out.iter().any(seen) {
+            out.push(pick);
+        }
+    }
+    out.sort_by_key(|p| p.field.is_none());
+    out
+}
+
+/// The request and trace ids among them.
+pub fn ids(picks: &[Pick]) -> Vec<String> {
+    let id = |p: &Pick| p.field.as_ref().map_or(p.word.clone(), |(_, v)| v.clone());
+    let mut all: Vec<String> = picks.iter().map(id).collect();
+    // A time, a path and a service name look like ids to it too.
+    all.retain(|v| {
+        let digit = v.contains(|c: char| c.is_ascii_digit());
+        digit && !v.contains(['/', ':']) && pabrica_logs::trace::looks_like_id(v)
+    });
+    let mut seen = std::collections::HashSet::new();
+    all.retain(|v| seen.insert(v.clone()));
+    all
+}
+
 /// Right-click highlights get their own colour, apart from Find's.
 pub const QUICK_COLOUR: [u8; 3] = [120, 190, 120];
 

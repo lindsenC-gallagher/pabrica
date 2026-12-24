@@ -2,6 +2,8 @@
 //! Browse a bucket one folder at a time (`logs.s3_list`), tick objects, and read them
 //! (`logs.s3_read`, gzip unpacked) into a tab. Places are saved per environment in `devops.s3_logs`.
 
+use std::rc::Rc;
+
 use gpui::{
     AnyElement, Context, Entity, InteractiveElement, IntoElement, ParentElement,
     StatefulInteractiveElement, Styled, Subscription, Window, div, prelude::*,
@@ -16,6 +18,7 @@ use pabrica_logs::view::scratch;
 use super::LogsPage;
 use super::cloud::{muted, presets_button};
 use super::logic;
+use super::rows::Draw;
 use crate::form_frame::named_box;
 
 /// Objects one read takes at most; the engine refuses more.
@@ -40,16 +43,23 @@ pub struct S3Panel {
     error: Option<String>,
 }
 
-pub fn subscriptions(p: &S3Panel, cx: &mut Context<LogsPage>) -> Vec<Subscription> {
-    let enter = |this: &mut LogsPage, ev: &InputEvent, cx: &mut Context<LogsPage>| {
-        if matches!(ev, InputEvent::PressEnter { .. }) {
-            this.list_s3(cx);
-        }
-    };
-    vec![
-        cx.subscribe(&p.place, move |this, _, ev, cx| enter(this, ev, cx)),
-        cx.subscribe(&p.dates, move |this, _, ev, cx| enter(this, ev, cx)),
-    ]
+pub fn subscriptions(
+    p: &S3Panel,
+    window: &mut Window,
+    cx: &mut Context<LogsPage>,
+) -> Vec<Subscription> {
+    [&p.place, &p.dates]
+        .map(|input| {
+            cx.subscribe_in(input, window, |this, _, ev, window, cx| {
+                if matches!(ev, InputEvent::PressEnter { .. }) {
+                    this.list_s3(cx);
+                    if this.s3.busy {
+                        this.focus_list(window, cx);
+                    }
+                }
+            })
+        })
+        .into()
 }
 
 impl S3Panel {
@@ -69,6 +79,18 @@ impl S3Panel {
             note: None,
             error: None,
         }
+    }
+
+    #[cfg(test)]
+    pub fn set_listing(&mut self, l: S3Listing) {
+        self.listing = Some(Ok(l));
+        self.ticked.clear();
+        self.busy = false;
+    }
+
+    #[cfg(test)]
+    pub fn ticked(&self) -> &[String] {
+        &self.ticked
     }
 
     /// A new environment: what was listed belongs to the old one.
@@ -121,6 +143,7 @@ impl LogsPage {
         };
         s.busy = true;
         s.error = None;
+        self.cloud_rows.go(0);
         s.asked += 1;
         let asked = s.asked;
         let folder = format!("{}/{}", q.bucket, q.prefix);
@@ -307,7 +330,7 @@ impl LogsPage {
     }
 
     /// Saves the typed place for this environment, or forgets it when saved.
-    fn toggle_place(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn toggle_place(&mut self, cx: &mut Context<Self>) {
         let Some(env) = self.cloud.form.env.clone() else {
             return;
         };
@@ -333,7 +356,7 @@ impl LogsPage {
         cx.notify();
     }
 
-    pub(super) fn render_s3(&mut self, cx: &mut Context<Self>) -> AnyElement {
+    pub(super) fn render_s3(&mut self, mut rows: Draw, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme().clone();
         let s = &self.s3;
         let env = self.cloud.form.env.clone().unwrap_or_default();
@@ -375,33 +398,32 @@ impl LogsPage {
             Some(Ok(l)) => {
                 if !l.prefix.is_empty() {
                     let (b, up) = (l.bucket.clone(), logic::parent_prefix(&l.prefix));
+                    let open = move |this: &mut Self, w: &mut Window, cx: &mut Context<Self>| {
+                        this.open_s3_folder(&b, &up, w, cx)
+                    };
                     list = list.child(
-                        div()
-                            .id("logs-s3-up")
+                        rows.row(div().id("logs-s3-up"), false, Rc::new(open), cx)
                             .px_1()
                             .text_sm()
                             .cursor_pointer()
                             .hover(|d| d.bg(theme.accent))
-                            .child("↑ ..")
-                            .on_click(cx.listener(move |this, _, window, cx| {
-                                this.open_s3_folder(&b, &up, window, cx)
-                            })),
+                            .child("↑ .."),
                     );
                 }
                 for (i, f) in l.folders.iter().enumerate() {
                     let (b, f2) = (l.bucket.clone(), f.clone());
                     let name = f.strip_prefix(&l.prefix).unwrap_or(f).to_owned();
+                    let open = move |this: &mut Self, w: &mut Window, cx: &mut Context<Self>| {
+                        this.open_s3_folder(&b, &f2, w, cx)
+                    };
+                    let row = div().id(("logs-s3-folder", i));
                     list = list.child(
-                        div()
-                            .id(("logs-s3-folder", i))
+                        rows.row(row, false, Rc::new(open), cx)
                             .px_1()
                             .text_sm()
                             .cursor_pointer()
                             .hover(|d| d.bg(theme.accent))
-                            .child(format!("▸ {name}"))
-                            .on_click(cx.listener(move |this, _, window, cx| {
-                                this.open_s3_folder(&b, &f2, window, cx)
-                            })),
+                            .child(format!("▸ {name}")),
                     );
                 }
                 if l.folders.is_empty() && l.objects.is_empty() {
@@ -416,9 +438,19 @@ impl LogsPage {
                         .modified
                         .map(|t| zone.format(t.timestamp_millis(), "%d %b %H:%M"))
                         .unwrap_or_default();
+                    let tick = move |this: &mut Self, _: &mut Window, cx: &mut Context<Self>| {
+                                let t = &mut this.s3.ticked;
+                                match t.iter().position(|x| *x == key) {
+                                    Some(i) => {
+                                        t.remove(i);
+                                    }
+                                    None => t.push(key.clone()),
+                                }
+                                cx.notify();
+                    };
+                    let row = h_flex().id(("logs-s3-object", i));
                     list = list.child(
-                        h_flex()
-                            .id(("logs-s3-object", i))
+                        rows.row(row, false, Rc::new(tick), cx)
                             .gap_1()
                             .px_1()
                             .rounded_sm()
@@ -439,17 +471,7 @@ impl LogsPage {
                                     .text_xs()
                                     .text_color(theme.muted_foreground)
                                     .child(logic::size_text(Some(o.size))),
-                            )
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                let t = &mut this.s3.ticked;
-                                match t.iter().position(|x| *x == key) {
-                                    Some(i) => {
-                                        t.remove(i);
-                                    }
-                                    None => t.push(key.clone()),
-                                }
-                                cx.notify();
-                            })),
+                            ),
                     );
                 }
                 if l.truncated {
@@ -466,40 +488,59 @@ impl LogsPage {
             (_, n) if n > 0 => format!("Reads the {n} ticked objects."),
             _ => String::new(),
         };
+        self.cloud_rows.drawn(rows);
+        let s = &self.s3;
         v_flex()
             .flex_1()
             .gap_2()
             .child(
-                h_flex()
-                    .gap_1()
-                    .child(div().flex_1().child(named_box("Place", &s.place, cx)))
-                    .child(
-                        Button::new("logs-s3-save")
-                            .label(if is_saved { "★" } else { "☆" })
-                            .small()
-                            .ghost()
-                            .disabled(bucket.is_empty())
-                            .tooltip("Save this place for the environment")
-                            .on_click(cx.listener(|this, _, _, cx| this.toggle_place(cx))),
-                    ),
+                self.cloud_row(
+                    "s3-row-1",
+                    h_flex()
+                        .gap_1()
+                        .child(div().flex_1().child(named_box("Place", &s.place, cx)))
+                        .child(
+                            Button::new("logs-s3-save")
+                                .label(if is_saved { "★" } else { "☆" })
+                                .small()
+                                .ghost()
+                                .disabled(bucket.is_empty())
+                                .tooltip("Save this place for the environment")
+                                .on_click(cx.listener(|this, _, _, cx| this.toggle_place(cx))),
+                        ),
+                ),
             )
-            .child(places)
+            .child(self.cloud_row("places", places))
             .child(
-                h_flex()
-                    .gap_1()
-                    .child(div().flex_1().child(named_box("Changed in", &s.dates, cx)))
-                    .child(presets_button("logs-s3-presets", s.dates.clone())),
+                self.cloud_row(
+                    "s3-row-2",
+                    h_flex()
+                        .gap_1()
+                        .child(div().flex_1().child(named_box("Changed in", &s.dates, cx)))
+                        .child(presets_button("logs-s3-presets", s.dates.clone())),
+                ),
             )
             .child(
-                div()
-                    .id("logs-s3-list")
-                    .debug_selector(|| "logs-list".into())
-                    .flex_1()
-                    .min_h(gpui::px(super::cloud::LIST_MIN_H))
-                    .overflow_y_scroll()
-                    .child(list),
+                self.cloud_row(
+                    "s3-list",
+                    v_flex()
+                        .flex_1()
+                        .min_h(gpui::px(super::cloud::LIST_MIN_H))
+                        .child(
+                            self.cloud_list(div().id("logs-s3-list"), cx)
+                                .debug_selector(|| "logs-list".into())
+                                .flex_1()
+                                .min_h(gpui::px(super::cloud::LIST_MIN_H))
+                                .overflow_y_scroll()
+                                .child(list),
+                        ),
+                ),
             )
             .child(muted(&what, &theme))
+            .child(muted(
+                "Down goes to the list · Enter or Space opens or ticks · * saves the place",
+                &theme,
+            ))
             .children(s.note.as_ref().map(|n| {
                 div()
                     .text_xs()
@@ -508,25 +549,28 @@ impl LogsPage {
                     .child(format!("{n}."))
             }))
             .child(
-                h_flex()
-                    .gap_1()
-                    .child(
-                        Button::new("logs-s3-list-btn")
-                            .label(if s.busy { "Working…" } else { "List" })
-                            .child(crate::keymap::key_hint("Enter"))
-                            .small()
-                            .ghost()
-                            .on_click(cx.listener(|this, _, _, cx| this.list_s3(cx))),
-                    )
-                    .child(
-                        Button::new("logs-s3-read")
-                            .label("Read")
-                            .child(crate::keymap::key_hint("Ctrl+Enter"))
-                            .small()
-                            .primary()
-                            .disabled(s.busy)
-                            .on_click(cx.listener(|this, _, _, cx| this.read_s3(cx))),
-                    ),
+                self.cloud_row(
+                    "s3-row-3",
+                    h_flex()
+                        .gap_1()
+                        .child(
+                            Button::new("logs-s3-list-btn")
+                                .label(if s.busy { "Working…" } else { "List" })
+                                .child(crate::keymap::key_hint("Enter"))
+                                .small()
+                                .ghost()
+                                .on_click(cx.listener(|this, _, _, cx| this.list_s3(cx))),
+                        )
+                        .child(
+                            Button::new("logs-s3-read")
+                                .label("Read")
+                                .child(crate::keymap::key_hint("Ctrl+Enter"))
+                                .small()
+                                .primary()
+                                .disabled(s.busy)
+                                .on_click(cx.listener(|this, _, _, cx| this.read_s3(cx))),
+                        ),
+                ),
             )
             .children(s.error.clone().map(|e| {
                 div()

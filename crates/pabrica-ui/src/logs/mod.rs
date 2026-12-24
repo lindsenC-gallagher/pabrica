@@ -5,6 +5,7 @@
 mod cloud;
 pub mod logic;
 mod panels;
+mod rows;
 mod s3;
 mod viewer;
 
@@ -34,7 +35,7 @@ use pabrica_logs::{MatchKind, Matcher, concat};
 use viewer::{LogTab, ViewOpts};
 
 use crate::form_frame::named_box;
-use crate::keymap::Jump;
+use crate::tab_scroll::tab_row;
 use crate::tab_strip;
 
 gpui::actions!(
@@ -87,7 +88,17 @@ gpui::actions!(
         NextSource,
         ToggleMode,
         Read,
-        AskAboutLog
+        AskAboutLog,
+        /// The detail of the line with the cursor. In a list beside the log, what a click does.
+        OpenLine,
+        /// The same as a click on the row of a list, and the keys do not leave it.
+        TickRow,
+        /// A value of the line with the cursor, to show or hide the lines with it, or to trace it.
+        PickValue,
+        /// Star the log group with the cursor, or the S3 place.
+        StarRow,
+        /// From a box of the CloudWatch panel to its list.
+        ToList
     ]
 );
 
@@ -165,6 +176,11 @@ fn bind(cx: &mut App) {
         K::new("alt-n", NextSource, c),
         K::new("alt-m", ToggleMode, c),
         K::new("ctrl-enter", Read, c),
+        K::new("enter", OpenLine, rows),
+        K::new("space", TickRow, Some("LogsList && !Input")),
+        K::new("f", PickValue, rows),
+        K::new("*", StarRow, Some("LogsList && !Input")),
+        K::new("down", ToList, Some("LogsCloud > Input")),
     ]);
 }
 
@@ -206,6 +222,13 @@ pub struct LogsPage {
     sync_time: bool,
     last_sync: Option<i64>,
     side: Option<Side>,
+    side_rows: rows::Rows,
+    cloud_rows: rows::Rows,
+    /// The CloudWatch panel, its boxes included.
+    cloud_focus: FocusHandle,
+    /// In a short window the panel and the toolbar scroll.
+    cloud_scroll: gpui::ScrollHandle,
+    tools_scroll: gpui::ScrollHandle,
     /// The CloudWatch browser shows on the left.
     cloud_open: bool,
     cloud: cloud::Cloud,
@@ -274,7 +297,7 @@ impl LogsPage {
             }),
         ];
         subs.extend(cloud::subscriptions(&cloud, window, cx));
-        subs.extend(s3::subscriptions(&s3, cx));
+        subs.extend(s3::subscriptions(&s3, window, cx));
         subs.extend(panels::subscriptions(&panels, window, cx));
         let poll = cx.spawn(async move |this, cx| {
             loop {
@@ -298,6 +321,11 @@ impl LogsPage {
             sync_time: true,
             last_sync: None,
             side: None,
+            side_rows: rows::Rows::new(|p| &mut p.side_rows, cx),
+            cloud_rows: rows::Rows::new(|p| &mut p.cloud_rows, cx),
+            cloud_focus: cx.focus_handle(),
+            cloud_scroll: gpui::ScrollHandle::new(),
+            tools_scroll: gpui::ScrollHandle::new(),
             cloud_open: false,
             cloud,
             s3,
@@ -356,6 +384,14 @@ impl LogsPage {
         cx.notify();
     }
 
+    /// `Alt+C`: shows the panel and gives it the keys. Pressed again there, it closes.
+    fn key_cloud(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.cloud_open && !self.cloud_focus.contains_focused(window, cx) {
+            return self.focus_cloud(window, cx);
+        }
+        self.toggle_cloud(window, cx);
+    }
+
     fn toggle_split(&mut self, cx: &mut Context<Self>) {
         self.split = match self.split {
             Some(_) => None,
@@ -366,8 +402,23 @@ impl LogsPage {
         cx.notify();
     }
 
-    fn toggle_side(&mut self, side: Side, cx: &mut Context<Self>) {
+    /// `1` to `4`: shows the panel and gives it the keys. Pressed again there, it closes.
+    fn key_side(&mut self, side: Side, window: &mut Window, cx: &mut Context<Self>) {
+        let there = self.side_rows.focus.contains_focused(window, cx);
+        if self.side != Some(side) || there {
+            self.toggle_side(side, window, cx);
+        }
+        if self.side.is_some() {
+            window.focus(&self.side_rows.focus, cx);
+        }
+    }
+
+    fn toggle_side(&mut self, side: Side, window: &mut Window, cx: &mut Context<Self>) {
         self.side = (self.side != Some(side)).then_some(side);
+        self.side_rows.go(0);
+        if self.side.is_none() && self.side_rows.focus.contains_focused(window, cx) {
+            window.focus(&self.focus, cx);
+        }
         if self.side == Some(Side::Summary) {
             self.panels.start_summary(&self.tabs, self.active, cx);
         }
@@ -721,6 +772,81 @@ impl LogsPage {
         cx.notify();
     }
 
+    /// `Enter`: the detail of the line with the cursor. Again, and the keys go to the detail.
+    fn open_line(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(tab) = self.active_tab().cloned() else {
+            return cx.propagate();
+        };
+        // A button that has the keys keeps its Enter.
+        if !self.focus.is_focused(window) && !tab.focus_handle(cx).is_focused(window) {
+            return cx.propagate();
+        }
+        tab.update(cx, |t, cx| {
+            let line = t.cursor_line();
+            if line.is_some() && t.doc.detail_line == line {
+                window.focus(&t.detail_focus, cx);
+            }
+            t.doc.detail_line = line;
+            cx.notify();
+        });
+    }
+
+    /// `f`: every value of the line with the cursor, as the right button offers for the one under it.
+    fn pick_value(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let me = cx.entity().downgrade();
+        let line = self.active_tab().and_then(|t| {
+            let t = t.read(cx);
+            let text = t.doc.line_text(t.cursor_line()?)?.to_owned();
+            let parsed = pabrica_logs::parse::parse_line(&text, t.doc.format);
+            Some(logic::picks(&text, &parsed))
+        });
+        let mut items = Vec::new();
+        let mut add = |label: String, does: rows::Does| {
+            let me = me.clone();
+            items.push(crate::link_picker::Item {
+                label,
+                does: std::rc::Rc::new(move |w, cx| {
+                    let _ = me.update(cx, |this, cx| does(this, w, cx));
+                }),
+            });
+        };
+        let line = line.unwrap_or_default();
+        for id in logic::ids(&line) {
+            add(
+                format!("Trace this request ({id})"),
+                std::rc::Rc::new(move |this, w, cx| {
+                    this.trace(id.clone(), cx);
+                    this.side_rows.go(0);
+                    w.focus(&this.side_rows.focus, cx);
+                }),
+            );
+        }
+        for (label, action) in [
+            ("Show only", pabrica_logs::filter::RuleAction::Include),
+            ("Hide", pabrica_logs::filter::RuleAction::Exclude),
+            ("Highlight", pabrica_logs::filter::RuleAction::Highlight),
+        ] {
+            for pick in &line {
+                let rule = logic::quick_rule(pick, action, true);
+                let what = match &pick.field {
+                    Some((name, value)) => format!("where {name} is {value}"),
+                    None => format!("lines with \"{}\"", pick.word),
+                };
+                add(
+                    format!("{label} {what}"),
+                    std::rc::Rc::new(move |this, _, cx| this.add_rule(rule.clone(), cx)),
+                );
+            }
+        }
+        if items.is_empty() {
+            self.status = Some("Open a log first, and move to a line with j or k.".into());
+            return cx.notify();
+        }
+        let title =
+            "Filter by a value of this line  (/ filters the list · Enter picks · Esc closes)";
+        crate::link_picker::open_titled(title, items, false, window, cx)
+    }
+
     // --- find -------------------------------------------------------------
 
     fn match_kind(&self) -> MatchKind {
@@ -1048,6 +1174,12 @@ impl LogsPage {
                 .tooltip(tip)
                 .child(crate::keymap::key_hint(key))
         };
+        // In a short window the buttons scroll.
+        let count = std::cell::Cell::new(0usize);
+        let at = |b: Button| {
+            let id = ("logs-tool", count.replace(count.get() + 1));
+            tab_row(id, div().child(b), &self.tools_scroll, &self.focus)
+        };
         let following = self
             .active_tab()
             .is_some_and(|t| t.read(cx).doc.tailer.is_some());
@@ -1072,145 +1204,139 @@ impl LogsPage {
             .py_1()
             .gap_1()
             .flex_wrap()
-            .child(
-                Button::new("logs-open")
-                    .label("Open…")
-                    .small()
-                    .primary()
-                    .tooltip("Open log files. Rotated and .gz parts are joined")
-                    .child(crate::keymap::key_hint("Ctrl+O"))
-                    .on_click(cx.listener(|this, _, _, cx| this.prompt_open(cx))),
+            .child(at(Button::new("logs-open")
+                .label("Open…")
+                .small()
+                .primary()
+                .tooltip("Open log files. Rotated and .gz parts are joined")
+                .child(crate::keymap::key_hint("Ctrl+O"))
+                .on_click(cx.listener(|this, _, _, cx| this.prompt_open(cx)))))
+            .child(at(tool(
+                "logs-recent",
+                "Recent",
+                false,
+                "Files and reads opened lately",
+                "R",
             )
-            .child(
-                tool(
-                    "logs-recent",
-                    "Recent",
-                    false,
-                    "Files and reads opened lately",
-                    "R",
-                )
-                .on_click(cx.listener(|this, _, window, cx| this.pick_recent(window, cx))),
+            .on_click(
+                cx.listener(|this, _, window, cx| this.pick_recent(window, cx)),
+            )))
+            .child(at(tool(
+                "logs-cloud",
+                "CloudWatch",
+                self.cloud_open,
+                "Browse the log groups of a DevOps environment",
+                "Alt+C",
             )
-            .child(
-                tool(
-                    "logs-cloud",
-                    "CloudWatch",
-                    self.cloud_open,
-                    "Browse the log groups of a DevOps environment",
-                    "Alt+C",
-                )
-                .on_click(cx.listener(|this, _, w, cx| this.toggle_cloud(w, cx))),
+            .on_click(cx.listener(|this, _, w, cx| this.toggle_cloud(w, cx)))))
+            .child(at(tool(
+                "logs-merge",
+                "Merge open",
+                false,
+                "Every open log in one timeline",
+                "M",
             )
-            .child(
-                tool(
-                    "logs-merge",
-                    "Merge open",
-                    false,
-                    "Every open log in one timeline",
-                    "M",
-                )
-                .on_click(cx.listener(|this, _, _, cx| this.merge_open(cx))),
+            .on_click(cx.listener(|this, _, _, cx| this.merge_open(cx)))))
+            .child(at(tool(
+                "logs-export",
+                "Export…",
+                false,
+                "Write the lines the filters show to a file",
+                "X",
             )
-            .child(
-                tool(
-                    "logs-export",
-                    "Export…",
-                    false,
-                    "Write the lines the filters show to a file",
-                    "X",
-                )
-                .on_click(cx.listener(|this, _, _, cx| this.export(cx))),
-            )
+            .on_click(cx.listener(|this, _, _, cx| this.export(cx)))))
             .children(link.map(|url| {
                 let tip = "Open this read in the AWS console: Logs Insights, or the S3 object";
-                tool("logs-console", "AWS console", false, tip, "C")
-                    .on_click(move |_, _, cx| crate::webview::open_external(&url, cx))
+                at(tool("logs-console", "AWS console", false, tip, "C")
+                    .on_click(move |_, _, cx| crate::webview::open_external(&url, cx)))
             }))
             .child(div().w(px(8.0)))
-            .child(
-                tool("logs-wrap", "Wrap", s.wrap, "Wrap long lines", "W")
-                    .on_click(cx.listener(|this, _, _, cx| this.set(cx, |s| s.wrap = !s.wrap))),
+            .child(at(tool(
+                "logs-wrap",
+                "Wrap",
+                s.wrap,
+                "Wrap long lines",
+                "W",
             )
-            .child(
-                tool(
-                    "logs-json",
-                    "JSON",
-                    s.expand_json,
-                    "Expand JSON, one field a row",
-                    "E",
-                )
-                .on_click(
-                    cx.listener(|this, _, _, cx| this.set(cx, |s| s.expand_json = !s.expand_json)),
-                ),
+            .on_click(cx.listener(|this, _, _, cx| {
+                this.set(cx, |s| s.wrap = !s.wrap)
+            }))))
+            .child(at(tool(
+                "logs-json",
+                "JSON",
+                s.expand_json,
+                "Expand JSON, one field a row",
+                "E",
             )
-            .child(
-                tool(
-                    "logs-gap",
-                    "Gap",
-                    s.show_gap,
-                    "Time since the previous line",
-                    "S",
-                )
-                .on_click(cx.listener(|this, _, _, cx| this.set(cx, |s| s.show_gap = !s.show_gap))),
+            .on_click(
+                cx.listener(|this, _, _, cx| this.set(cx, |s| s.expand_json = !s.expand_json)),
+            )))
+            .child(at(tool(
+                "logs-gap",
+                "Gap",
+                s.show_gap,
+                "Time since the previous line",
+                "S",
             )
-            .child(
-                tool(
-                    "logs-zone",
-                    zone,
-                    false,
-                    "Show times in UTC or local time. Hover a time to see the other",
-                    "Z",
-                )
-                .on_click(cx.listener(|this, _, _, cx| this.set(cx, |s| s.zone = other(s.zone)))),
+            .on_click(
+                cx.listener(|this, _, _, cx| this.set(cx, |s| s.show_gap = !s.show_gap)),
+            )))
+            .child(at(tool(
+                "logs-zone",
+                zone,
+                false,
+                "Show times in UTC or local time. Hover a time to see the other",
+                "Z",
             )
-            .child(
-                tool(
-                    "logs-file-zone",
-                    file_zone,
-                    false,
-                    "How a time with no zone in the file is read",
-                    "Shift+Z",
-                )
-                .on_click(
-                    cx.listener(|this, _, _, cx| {
-                        this.set(cx, |s| s.file_zone = other(s.file_zone))
-                    }),
-                ),
+            .on_click(
+                cx.listener(|this, _, _, cx| this.set(cx, |s| s.zone = other(s.zone))),
+            )))
+            .child(at(tool(
+                "logs-file-zone",
+                file_zone,
+                false,
+                "How a time with no zone in the file is read",
+                "Shift+Z",
             )
-            .child(
-                tool(
-                    "logs-minimap",
-                    "Minimap",
-                    s.minimap,
-                    "The whole file down the right",
-                    "Shift+M",
-                )
-                .on_click(cx.listener(|this, _, _, cx| this.set(cx, |s| s.minimap = !s.minimap))),
+            .on_click(
+                cx.listener(|this, _, _, cx| this.set(cx, |s| s.file_zone = other(s.file_zone))),
+            )))
+            .child(at(tool(
+                "logs-minimap",
+                "Minimap",
+                s.minimap,
+                "The whole file down the right",
+                "Shift+M",
             )
-            .child(
-                tool(
-                    "logs-timeline",
-                    "Timeline",
-                    s.timeline,
-                    "When things happened",
-                    "T",
-                )
-                .on_click(cx.listener(|this, _, _, cx| this.set(cx, |s| s.timeline = !s.timeline))),
+            .on_click(
+                cx.listener(|this, _, _, cx| this.set(cx, |s| s.minimap = !s.minimap)),
+            )))
+            .child(at(tool(
+                "logs-timeline",
+                "Timeline",
+                s.timeline,
+                "When things happened",
+                "T",
             )
-            .child(
-                tool("logs-follow", "Follow", following, "Tail the file", "Alt+F")
-                    .on_click(cx.listener(|this, _, _, cx| this.toggle_follow(cx))),
+            .on_click(
+                cx.listener(|this, _, _, cx| this.set(cx, |s| s.timeline = !s.timeline)),
+            )))
+            .child(at(tool(
+                "logs-follow",
+                "Follow",
+                following,
+                "Tail the file",
+                "Alt+F",
             )
-            .child(
-                tool(
-                    "logs-split",
-                    "Split",
-                    self.split.is_some(),
-                    "Show the next tab beside this one, lined up by time",
-                    "V",
-                )
-                .on_click(cx.listener(|this, _, _, cx| this.toggle_split(cx))),
+            .on_click(cx.listener(|this, _, _, cx| this.toggle_follow(cx)))))
+            .child(at(tool(
+                "logs-split",
+                "Split",
+                self.split.is_some(),
+                "Show the next tab beside this one, lined up by time",
+                "V",
             )
+            .on_click(cx.listener(|this, _, _, cx| this.toggle_split(cx)))))
             .child(div().w(px(8.0)))
             .children(
                 [
@@ -1223,14 +1349,14 @@ impl LogsPage {
                 .enumerate()
                 .map(|(i, (side, id, label))| {
                     let on = self.side == Some(side);
-                    tool(
+                    at(tool(
                         id,
                         label,
                         on,
                         "Show or hide this panel",
                         &(i + 1).to_string(),
                     )
-                    .on_click(cx.listener(move |this, _, _, cx| this.toggle_side(side, cx)))
+                    .on_click(cx.listener(move |this, _, w, cx| this.toggle_side(side, w, cx))))
                 }),
             )
             .into_any_element()
@@ -1433,7 +1559,32 @@ impl LogsPage {
             .border_color(theme.border)
             .text_xs()
             .text_color(theme.muted_foreground)
-            .child(bits.join("  ·  "))
+            .flex()
+            .items_center()
+            .gap_1()
+            .child(div().flex_1().min_w_0().child(bits.join("  ·  ")))
+            .when(self.active_tab().is_some(), |d| {
+                d.child(
+                    Button::new("logs-line-detail")
+                        .label("Line detail")
+                        .child(crate::keymap::key_hint("Enter"))
+                        .xsmall()
+                        .ghost()
+                        .on_click(cx.listener(|this, _, w, cx| {
+                            w.focus(&this.focus, cx);
+                            this.open_line(w, cx)
+                        })),
+                )
+                .child(
+                    Button::new("logs-line-value")
+                        .label("Filter by a value")
+                        .child(crate::keymap::key_hint("F"))
+                        .xsmall()
+                        .ghost()
+                        .tooltip("Show, hide or highlight the lines with a value of this one, or trace its request")
+                        .on_click(cx.listener(|this, _, w, cx| this.pick_value(w, cx))),
+                )
+            })
             .into_any_element()
     }
 
@@ -1518,10 +1669,13 @@ impl Render for LogsPage {
             .on_action(cx.listener(|this, _: &ToggleBookmark, _, cx| this.bookmark_selected(cx)))
             .on_action(cx.listener(|this, _: &NextBookmark, _, cx| this.step_bookmark(true, cx)))
             .on_action(cx.listener(|this, _: &PrevBookmark, _, cx| this.step_bookmark(false, cx)))
-            .on_action(cx.listener(|this, _: &ShowFilters, _, cx| {
+            .on_action(cx.listener(|this, _: &ShowFilters, w, cx| {
                 this.side = Some(Side::Filters);
+                w.focus(&this.side_rows.focus, cx);
                 cx.notify();
             }))
+            .on_action(cx.listener(|this, _: &OpenLine, w, cx| this.open_line(w, cx)))
+            .on_action(cx.listener(|this, _: &PickValue, w, cx| this.pick_value(w, cx)))
             .on_action(cx.listener(|this, _: &CloseTab, _, cx| this.close_tab(this.active, cx)))
             .on_action(cx.listener(|this, _: &NextTab, _, cx| {
                 if !this.tabs.is_empty() {
@@ -1554,20 +1708,17 @@ impl Render for LogsPage {
             }))
             .map(|d| {
                 crate::keymap::on_jumps(d, cx, |this: &mut Self, j, _, cx| {
-                    this.with_active(cx, |t| match j {
-                        Jump::First | Jump::Last => t.scroll_by(j.delta()),
-                        Jump::HalfDown | Jump::HalfUp => t.step(j.delta()),
-                    });
+                    this.with_active(cx, |t| t.jump(j.delta()));
                 })
             })
             .on_action(cx.listener(|this, _: &Top, _, cx| {
-                this.with_active(cx, |t| t.scroll_by(isize::MIN / 2));
+                this.with_active(cx, |t| t.jump(isize::MIN / 2));
             }))
             .on_action(cx.listener(|this, _: &Bottom, _, cx| {
-                this.with_active(cx, |t| t.scroll_by(isize::MAX / 2));
+                this.with_active(cx, |t| t.jump(isize::MAX / 2));
             }))
             .on_action(cx.listener(|this, _: &ToggleFollow, _, cx| this.toggle_follow(cx)))
-            .on_action(cx.listener(|this, _: &ToggleCloud, w, cx| this.toggle_cloud(w, cx)))
+            .on_action(cx.listener(|this, _: &ToggleCloud, w, cx| this.key_cloud(w, cx)))
             .on_action(cx.listener(|this, _: &PickRecent, w, cx| this.pick_recent(w, cx)))
             .on_action(cx.listener(|this, _: &MergeOpen, _, cx| this.merge_open(cx)))
             .on_action(cx.listener(|this, _: &SaveShownToFile, _, cx| this.export(cx)))
@@ -1601,15 +1752,15 @@ impl Render for LogsPage {
             }))
             .on_action(cx.listener(|this, _: &ToggleSplit, _, cx| this.toggle_split(cx)))
             .on_action(
-                cx.listener(|this, _: &SideFilters, _, cx| this.toggle_side(Side::Filters, cx)),
+                cx.listener(|this, _: &SideFilters, w, cx| this.key_side(Side::Filters, w, cx)),
             )
             .on_action(
-                cx.listener(|this, _: &SideBookmarks, _, cx| this.toggle_side(Side::Bookmarks, cx)),
+                cx.listener(|this, _: &SideBookmarks, w, cx| this.key_side(Side::Bookmarks, w, cx)),
             )
             .on_action(
-                cx.listener(|this, _: &SideSummary, _, cx| this.toggle_side(Side::Summary, cx)),
+                cx.listener(|this, _: &SideSummary, w, cx| this.key_side(Side::Summary, w, cx)),
             )
-            .on_action(cx.listener(|this, _: &SideTrace, _, cx| this.toggle_side(Side::Trace, cx)))
+            .on_action(cx.listener(|this, _: &SideTrace, w, cx| this.key_side(Side::Trace, w, cx)))
             .on_action(cx.listener(|this, _: &FindRegex, _, cx| {
                 this.set_find(cx, |t| t.find_regex = !t.find_regex)
             }))
@@ -1646,7 +1797,7 @@ impl Render for LogsPage {
                     .flex_1()
                     .min_h_0()
                     // Beside the toolbar, so the panel's list has the page's height.
-                    .when(self.cloud_open, |d| d.child(self.render_cloud(cx)))
+                    .when(self.cloud_open, |d| d.child(self.render_cloud(window, cx)))
                     .child(
                         v_flex()
                             .flex_1()
@@ -1656,7 +1807,11 @@ impl Render for LogsPage {
                                 div()
                                     .id("logs-tools")
                                     .flex_none()
-                                    .when(short, |d| d.max_h(px(TOOLS_H)).overflow_y_scroll())
+                                    .when(short, |d| {
+                                        d.max_h(px(TOOLS_H))
+                                            .overflow_y_scroll()
+                                            .track_scroll(&self.tools_scroll)
+                                    })
                                     .child(self.toolbar(cx)),
                             )
                             .child(self.find_bar(cx))
@@ -1667,13 +1822,16 @@ impl Render for LogsPage {
                                     .border_t_1()
                                     .border_color(theme.border)
                                     .child(main)
-                                    .children(self.side.map(|s| self.render_side(s, cx))),
+                                    .children(self.side.map(|s| self.render_side(s, window, cx))),
                             ),
                     ),
             )
             .child(self.status_bar(cx))
     }
 }
+
+#[cfg(test)]
+mod keys_tests;
 
 #[cfg(test)]
 mod tests {

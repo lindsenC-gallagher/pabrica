@@ -58,6 +58,10 @@ pub struct LogTab {
     pub timeline: Option<histogram::Run>,
     /// The line the trace or split view jumped to, flashed until the next click.
     pub mark: Option<usize>,
+    /// The detail under the log, once `Enter` gave it the keys.
+    pub detail_focus: FocusHandle,
+    detail_scroll: gpui::ScrollHandle,
+    detail_keyed: bool,
 }
 
 impl Focusable for LogTab {
@@ -90,6 +94,9 @@ impl LogTab {
             hover: None,
             timeline: None,
             mark: None,
+            detail_focus: cx.focus_handle(),
+            detail_scroll: gpui::ScrollHandle::new(),
+            detail_keyed: false,
         };
         tab.set_opts(opts);
         tab
@@ -180,23 +187,89 @@ impl LogTab {
         self.doc.scroll_to_line(line);
     }
 
-    /// Moves the selection by `by` shown lines.
+    /// The line with the cursor, else the first on screen.
+    pub fn cursor_line(&self) -> Option<usize> {
+        let first = || self.doc.line_of_row(self.doc.top_row);
+        self.doc.selected_line.or_else(first)
+    }
+
+    /// Moves the selection by `by` rows, and to another line at least. A line taller than the
+    /// screen is read to its end first.
     pub fn step(&mut self, by: isize) {
-        let row = self
-            .doc
-            .selected_line
-            .map(|l| self.doc.row_of_line(l))
-            .unwrap_or(self.doc.top_row);
-        let row = (row as isize + by).clamp(0, self.doc.row_count().saturating_sub(1) as isize);
-        if let Some(line) = self.doc.line_of_row(row as usize) {
-            self.doc.selected_line = Some(line);
-            let screen = self.rows_on_screen();
-            if (row as usize) < self.doc.top_row {
-                self.doc.top_row = row as usize;
-            } else if row as usize >= self.doc.top_row + screen {
-                self.doc.top_row = row as usize + 1 - screen;
-            }
+        let (rows, screen) = (self.doc.row_count(), self.rows_on_screen());
+        if rows == 0 {
+            return;
         }
+        let ends = |t: &Self, line: usize| {
+            let first = t.doc.row_of_line(line);
+            (first, t.doc.row_of_line(line + 1).max(first + 1) - 1)
+        };
+        let top = self.doc.top_row;
+        let row = match self.doc.selected_line {
+            None => top as isize + by,
+            Some(line) => {
+                let (first, last) = ends(self, line);
+                let tall = last + 1 - first > screen;
+                let on_screen = first < top + screen && last >= top;
+                if tall
+                    && on_screen
+                    && (if by > 0 {
+                        last >= top + screen
+                    } else {
+                        first < top
+                    })
+                {
+                    let by = by.clamp(-(screen as isize / 2), screen as isize / 2);
+                    return self.scroll_by(by);
+                }
+                match by > 0 {
+                    true => (first as isize + by).max(last as isize + 1),
+                    false => (first as isize + by).min(first as isize - 1),
+                }
+            }
+        };
+        let row = row.clamp(0, rows as isize - 1) as usize;
+        let Some(line) = self.doc.line_of_row(row) else {
+            return;
+        };
+        self.select(line);
+        let (first, last) = ends(self, line);
+        if first < top {
+            // From below, the end of a tall line shows first.
+            let tall = last + 1 - first > screen;
+            self.doc.top_row = if tall { last + 1 - screen } else { first };
+        } else if last >= top + screen {
+            self.doc.top_row = first.min(last + 1 - screen);
+        }
+    }
+
+    /// Half a page, or to an end: the cursor goes along, and the end follows again.
+    pub fn jump(&mut self, by: isize) {
+        let rows = self.doc.row_count();
+        if by.unsigned_abs() <= rows {
+            return self.step(by);
+        }
+        let end = if by > 0 { rows.saturating_sub(1) } else { 0 };
+        if let Some(line) = self.doc.line_of_row(end) {
+            self.select(line);
+        }
+        self.scroll_by(by);
+    }
+
+    /// The cursor on `line`. An open detail follows it.
+    fn select(&mut self, line: usize) {
+        self.doc.selected_line = Some(line);
+        if self.doc.detail_line.is_some() {
+            self.doc.detail_line = Some(line);
+            self.detail_scroll = gpui::ScrollHandle::new();
+        }
+    }
+
+    fn scroll_detail(&mut self, by: f32, cx: &mut Context<Self>) {
+        let s = &self.detail_scroll;
+        let y = (s.offset().y - px(by * ROW_H)).max(-s.max_offset().y);
+        s.set_offset(point(px(0.), y.min(px(0.))));
+        cx.notify();
     }
 
     pub fn page(&mut self, down: bool) {
@@ -678,7 +751,7 @@ impl LogTab {
     }
 
     fn render_detail(&self, line: usize, cx: &mut Context<Self>) -> AnyElement {
-        let theme = cx.theme();
+        let theme = cx.theme().clone();
         let text = self.doc.line_text(line).unwrap_or_default().to_owned();
         let parts = pretty::expand(&text, 160);
         let body = parts
@@ -691,15 +764,42 @@ impl LogTab {
             .h(px(220.0))
             .flex_none()
             .border_t_1()
-            .border_color(theme.border)
+            .border_color(match self.detail_keyed {
+                true => theme.primary,
+                false => theme.border,
+            })
+            .track_focus(&self.detail_focus)
+            .on_action(cx.listener(|t, _: &super::LineDown, _, cx| t.scroll_detail(1., cx)))
+            .on_action(cx.listener(|t, _: &super::LineUp, _, cx| t.scroll_detail(-1., cx)))
+            .on_action(cx.listener(|t, _: &super::PageDown, _, cx| t.scroll_detail(9., cx)))
+            .on_action(cx.listener(|t, _: &super::PageUp, _, cx| t.scroll_detail(-9., cx)))
+            .on_action(cx.listener(|t, _: &super::Top, _, cx| t.scroll_detail(-1e6, cx)))
+            .on_action(cx.listener(|t, _: &super::Bottom, _, cx| t.scroll_detail(1e6, cx)))
+            .map(|d| {
+                crate::keymap::on_jumps(d, cx, |t: &mut Self, j, _, cx| {
+                    let by = (j.delta() as f32).clamp(-1e6, 1e6);
+                    t.scroll_detail(by / 2., cx)
+                })
+            })
             .child(
                 h_flex()
                     .px_2()
                     .gap_2()
                     .text_xs()
                     .text_color(theme.muted_foreground)
-                    .child(format!("Line {}", line + 1))
-                    .child(div().flex_1())
+                    .child(
+                        h_flex()
+                            .flex_1()
+                            .min_w_0()
+                            .overflow_hidden()
+                            .whitespace_nowrap()
+                            .gap_2()
+                            .child(format!("Line {}", line + 1))
+                            .when(!self.detail_keyed, |d| {
+                                d.child(crate::keymap::key_hint("Enter"))
+                                    .child("to scroll it")
+                            }),
+                    )
                     .child(
                         Button::new("log-detail-close")
                             .debug_selector(|| "log-detail-close".into())
@@ -707,8 +807,11 @@ impl LogTab {
                             .ghost()
                             .xsmall()
                             .child(crate::keymap::key_hint("Esc"))
-                            .on_click(cx.listener(|this, _, _, cx| {
+                            .on_click(cx.listener(|this, _, window, cx| {
                                 this.doc.detail_line = None;
+                                if let Some(page) = this.page.upgrade() {
+                                    window.focus(&page.focus_handle(cx), cx);
+                                }
                                 cx.notify();
                             })),
                     ),
@@ -717,7 +820,9 @@ impl LogTab {
                 div()
                     .id("log-detail-body")
                     .flex_1()
+                    .min_h_0()
                     .overflow_y_scroll()
+                    .track_scroll(&self.detail_scroll)
                     .px_2()
                     .whitespace_normal()
                     .child(gpui_base::SelectableText::new("log-detail-text", body)),
@@ -882,14 +987,14 @@ fn row_menu(
         }),
     );
     let tab2 = tab.clone();
-    menu = menu.item(
-        PopupMenuItem::new("Open in detail pane").on_click(move |_, _, cx| {
+    menu = menu.item(PopupMenuItem::new("Open in detail pane (Enter)").on_click(
+        move |_, _, cx| {
             let _ = tab2.update(cx, |t, cx| {
                 t.doc.detail_line = Some(line);
                 cx.notify();
             });
-        }),
-    );
+        },
+    ));
     menu.item(PopupMenuItem::new("Copy line").on_click(move |_, _, cx| {
         cx.write_to_clipboard(gpui::ClipboardItem::new_string(text.clone()))
     }))
@@ -904,7 +1009,8 @@ fn short(s: &str) -> String {
 }
 
 impl Render for LogTab {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.detail_keyed = self.detail_focus.is_focused(window);
         let theme = cx.theme().clone();
         let me = cx.entity().downgrade();
         let measure = canvas(

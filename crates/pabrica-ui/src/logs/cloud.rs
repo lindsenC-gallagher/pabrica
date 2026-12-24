@@ -16,10 +16,11 @@ use pabrica_core::{
 use pabrica_logs::view::bookmarks::RecentFetch;
 use pabrica_logs::view::scratch;
 
-use super::LogsPage;
 use super::logic::{self, CloudForm};
+use super::{FocusFind, LogsPage, StarRow, ToList, rows};
 use crate::devops::time_range::{RANGE_PRESETS, Zone as RangeZone};
 use crate::form_frame::named_box;
+use crate::tab_scroll::{TabRow, tab_row};
 
 /// Lines a read asks CloudWatch for, per environment.
 const READ_LIMIT: u32 = 10_000;
@@ -56,13 +57,19 @@ pub fn subscriptions(
     window: &mut Window,
     cx: &mut Context<LogsPage>,
 ) -> Vec<Subscription> {
-    let _ = window;
     vec![
-        cx.subscribe(&c.search, |_, _, ev: &InputEvent, cx| {
-            if matches!(ev, InputEvent::Change) {
-                cx.notify();
-            }
-        }),
+        cx.subscribe_in(
+            &c.search,
+            window,
+            |this, _, ev: &InputEvent, w, cx| match ev {
+                InputEvent::Change => {
+                    this.cloud_rows.go(0);
+                    cx.notify();
+                }
+                InputEvent::PressEnter { .. } => this.focus_list(w, cx),
+                _ => {}
+            },
+        ),
         cx.subscribe(&c.filter, |this, _, ev: &InputEvent, cx| {
             if matches!(ev, InputEvent::PressEnter { .. }) {
                 this.read_cloud(cx);
@@ -129,6 +136,11 @@ impl Cloud {
             error: None,
             done: None,
         }
+    }
+
+    #[cfg(test)]
+    pub fn set_groups(&mut self, groups: Vec<LogGroupInfo>) {
+        (self.groups, self.groups_busy) = (Some(Ok(groups)), false);
     }
 
     /// Reads the environments, then the picked one's log groups.
@@ -440,9 +452,53 @@ impl LogsPage {
                 Source::CloudWatch => Source::S3,
                 Source::S3 => Source::CloudWatch,
             };
+            self.cloud_rows.go(0);
             self.focus_cloud(window, cx);
             cx.notify();
         }
+    }
+
+    /// A part of the panel, which scrolls when Tab gets to it.
+    pub(super) fn cloud_row(&self, id: &'static str, el: gpui::Div) -> TabRow {
+        tab_row(id, el, &self.cloud_scroll, &self.cloud_focus)
+    }
+
+    /// The list of this panel, with its keys.
+    pub(super) fn cloud_list(
+        &self,
+        el: gpui::Stateful<gpui::Div>,
+        cx: &mut Context<Self>,
+    ) -> gpui::Stateful<gpui::Div> {
+        rows::keys(el, |p| &mut p.cloud_rows, &self.cloud_rows, cx)
+            .on_action(cx.listener(|this, _: &FocusFind, w, cx| this.focus_cloud(w, cx)))
+            .on_action(cx.listener(|this, _: &StarRow, _, cx| this.star_row(cx)))
+    }
+
+    /// From a box of the panel to its list.
+    pub(super) fn focus_list(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        window.focus(&self.cloud_rows.focus, cx);
+        cx.notify();
+    }
+
+    /// `*`: the star of the group with the cursor, which goes along with it, or of the S3 place.
+    fn star_row(&mut self, cx: &mut Context<Self>) {
+        if self.cloud.source == Source::S3 {
+            return self.toggle_place(cx);
+        }
+        let query = self.cloud.search.read(cx).value().to_string();
+        let at = self.cloud_rows.at;
+        let names = |this: &Self| match &this.cloud.groups {
+            Some(Ok(all)) => (logic::shown_groups(all, &query).iter())
+                .map(|g| g.name.clone())
+                .collect(),
+            _ => Vec::new(),
+        };
+        let Some(name) = names(self).get(at).cloned() else {
+            return;
+        };
+        self.toggle_star(&name, cx);
+        let to = names(self).iter().position(|n| *n == name);
+        self.cloud_rows.go(to.unwrap_or(at));
     }
 
     /// Puts the keys in the panel's first box, so a typed letter never runs a page key.
@@ -484,7 +540,8 @@ impl LogsPage {
     }
 
     /// The panel on the left. In a short window it scrolls, and its list keeps five rows.
-    pub(super) fn render_cloud(&mut self, cx: &mut Context<Self>) -> AnyElement {
+    pub(super) fn render_cloud(&mut self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
+        let mut rows = self.cloud_rows.draw(window);
         let theme = cx.theme().clone();
         let c = &self.cloud;
         let envs_shown = !c.cfg.environments.is_empty();
@@ -516,6 +573,7 @@ impl LogsPage {
                 .selected(source == s)
                 .on_click(cx.listener(move |this, _, window, cx| {
                     this.cloud.source = s;
+                    this.cloud_rows.go(0);
                     this.focus_cloud(window, cx);
                     cx.notify();
                 }))
@@ -526,11 +584,15 @@ impl LogsPage {
             .child(pick("logs-src-s3", "S3", Source::S3, cx))
             .child(crate::keymap::key_hint("Alt+N"));
         if source == Source::S3 {
-            let body = self.render_s3(cx);
+            let body = self.render_s3(rows, cx);
             return v_flex()
                 .id("logs-s3")
+                .key_context("LogsCloud")
+                .track_focus(&self.cloud_focus)
+                .on_action(cx.listener(|this, _: &ToList, w, cx| this.focus_list(w, cx)))
                 .debug_selector(|| "logs-panel".into())
                 .overflow_y_scroll()
+                .track_scroll(&self.cloud_scroll)
                 .w(px(340.0))
                 .flex_none()
                 .h_full()
@@ -538,8 +600,8 @@ impl LogsPage {
                 .gap_2()
                 .border_r_1()
                 .border_color(theme.border)
-                .child(head)
-                .child(envs)
+                .child(self.cloud_row("head", head))
+                .child(self.cloud_row("envs", envs))
                 .child(body)
                 .into_any_element();
         }
@@ -577,9 +639,19 @@ impl LogsPage {
                     let (name, name2) = (g.name.clone(), g.name.clone());
                     let ticked = c.form.ticked.contains(&g.name);
                     let default = c.form.ticked.is_empty() && starred.contains(&g.name);
+                    let tick = move |this: &mut Self, _: &mut Window, cx: &mut Context<Self>| {
+                        let t = &mut this.cloud.form.ticked;
+                        match t.iter().position(|x| *x == name) {
+                            Some(i) => {
+                                t.remove(i);
+                            }
+                            None => t.push(name.clone()),
+                        }
+                        cx.notify();
+                    };
+                    let row = h_flex().id(("logs-group", i));
                     list = list.child(
-                        h_flex()
-                            .id(("logs-group", i))
+                        rows.row(row, false, std::rc::Rc::new(tick), cx)
                             .gap_1()
                             .px_1()
                             .rounded_sm()
@@ -614,17 +686,7 @@ impl LogsPage {
                                     .text_xs()
                                     .text_color(theme.muted_foreground)
                                     .child(logic::size_text(g.stored_bytes)),
-                            )
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                let t = &mut this.cloud.form.ticked;
-                                match t.iter().position(|x| *x == name) {
-                                    Some(i) => {
-                                        t.remove(i);
-                                    }
-                                    None => t.push(name.clone()),
-                                }
-                                cx.notify();
-                            })),
+                            ),
                     );
                 }
             }
@@ -636,10 +698,16 @@ impl LogsPage {
             (false, n) => format!("Reads the {n} ticked groups."),
         };
         let mode = c.form.mode;
+        self.cloud_rows.drawn(rows);
+        let c = &self.cloud;
         v_flex()
             .id("logs-cloudwatch")
+            .key_context("LogsCloud")
+            .track_focus(&self.cloud_focus)
+            .on_action(cx.listener(|this, _: &ToList, w, cx| this.focus_list(w, cx)))
             .debug_selector(|| "logs-panel".into())
             .overflow_y_scroll()
+            .track_scroll(&self.cloud_scroll)
             .w(px(340.0))
             .flex_none()
             .h_full()
@@ -647,63 +715,77 @@ impl LogsPage {
             .gap_2()
             .border_r_1()
             .border_color(theme.border)
-            .child(head)
-            .child(envs)
-            .child(named_box("Groups", &c.search, cx))
+            .child(self.cloud_row("head", head))
+            .child(self.cloud_row("envs", envs))
+            .child(self.cloud_row("groups", div().child(named_box("Groups", &c.search, cx))))
             .child(
-                div()
-                    .id("logs-groups")
-                    .debug_selector(|| "logs-list".into())
-                    .flex_1()
-                    .min_h(px(LIST_MIN_H))
-                    .overflow_y_scroll()
-                    .child(list),
+                self.cloud_row(
+                    "list",
+                    v_flex().flex_1().min_h(px(LIST_MIN_H)).child(
+                        self.cloud_list(div().id("logs-groups"), cx)
+                            .debug_selector(|| "logs-list".into())
+                            .flex_1()
+                            .min_h(px(LIST_MIN_H))
+                            .overflow_y_scroll()
+                            .child(list),
+                    ),
+                ),
             )
             .child(muted(&what, &theme))
-            .child(named_box("Filter", &c.filter, cx))
+            .child(muted(
+                "Down goes to the list · Enter or Space ticks · * stars",
+                &theme,
+            ))
+            .child(self.cloud_row("filter", div().child(named_box("Filter", &c.filter, cx))))
             .child(
-                h_flex()
-                    .gap_1()
-                    .child(div().flex_1().child(named_box("Time", &c.range, cx)))
-                    .child(presets_button("logs-range-presets", c.range.clone())),
+                self.cloud_row(
+                    "row-1",
+                    h_flex()
+                        .gap_1()
+                        .child(div().flex_1().child(named_box("Time", &c.range, cx)))
+                        .child(presets_button("logs-range-presets", c.range.clone())),
+                ),
             )
             .child(
-                h_flex()
-                    .gap_1()
-                    .flex_wrap()
-                    .child(
-                        Button::new("logs-mode-filter")
-                            .label("Filter")
-                            .small()
-                            .ghost()
-                            .selected(mode == LogMode::Filter)
-                            .tooltip("FilterLogEvents: plain text match, no Insights cost")
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.cloud.form.mode = LogMode::Filter;
-                                cx.notify();
-                            })),
-                    )
-                    .child(
-                        Button::new("logs-mode-insights")
-                            .label("Insights")
-                            .small()
-                            .ghost()
-                            .selected(mode == LogMode::Insights)
-                            .tooltip("One Logs Insights query over the groups")
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.cloud.form.mode = LogMode::Insights;
-                                cx.notify();
-                            })),
-                    )
-                    .child(crate::keymap::key_hint("Alt+M"))
-                    .child(
-                        Button::new("logs-read")
-                            .label(if c.busy { "Reading…" } else { "Read" })
-                            .child(crate::keymap::key_hint("Ctrl+Enter"))
-                            .small()
-                            .primary()
-                            .on_click(cx.listener(|this, _, _, cx| this.read_cloud(cx))),
-                    ),
+                self.cloud_row(
+                    "row-2",
+                    h_flex()
+                        .gap_1()
+                        .flex_wrap()
+                        .child(
+                            Button::new("logs-mode-filter")
+                                .label("Filter")
+                                .small()
+                                .ghost()
+                                .selected(mode == LogMode::Filter)
+                                .tooltip("FilterLogEvents: plain text match, no Insights cost")
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.cloud.form.mode = LogMode::Filter;
+                                    cx.notify();
+                                })),
+                        )
+                        .child(
+                            Button::new("logs-mode-insights")
+                                .label("Insights")
+                                .small()
+                                .ghost()
+                                .selected(mode == LogMode::Insights)
+                                .tooltip("One Logs Insights query over the groups")
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.cloud.form.mode = LogMode::Insights;
+                                    cx.notify();
+                                })),
+                        )
+                        .child(crate::keymap::key_hint("Alt+M"))
+                        .child(
+                            Button::new("logs-read")
+                                .label(if c.busy { "Reading…" } else { "Read" })
+                                .child(crate::keymap::key_hint("Ctrl+Enter"))
+                                .small()
+                                .primary()
+                                .on_click(cx.listener(|this, _, _, cx| this.read_cloud(cx))),
+                        ),
+                ),
             )
             .children(c.error.clone().map(|e| {
                 div()
