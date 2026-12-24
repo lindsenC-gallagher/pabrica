@@ -2720,7 +2720,13 @@ impl DevopsPage {
                 .gap_2()
                 .border_t_1()
                 .border_color(if keyed { theme.primary } else { theme.border })
-                .child(section_title(name, &theme).when(keyed, |d| d.text_color(theme.primary)))
+                .text_xs()
+                .text_color(if keyed {
+                    theme.primary
+                } else {
+                    theme.muted_foreground
+                })
+                .child(name.to_owned())
         };
         let title = self
             .open_pod
@@ -2920,7 +2926,7 @@ impl DevopsPage {
         let info_bar = part("Details", in_info)
             .debug_selector(|| "pod-details-bar".into())
             .child(hint(INFO_KEYS))
-            .when(in_info, |d| d.child(muted("j k scroll", &theme)));
+            .when(in_info, |d| d.child("j k scroll"));
         let log_bar = part("Log", self.log_keyed)
             .when(here && !self.log_keyed, |d| d.child(hint("escape")))
             .child(
