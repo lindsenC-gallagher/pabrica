@@ -20,6 +20,7 @@ use pabrica_core::{Command, DevopsView, Incident, Timestamp};
 use super::health::{self, Health};
 use super::time_range::TimeRange;
 use super::{DevopsPage, REFRESH_KEYS, TAB_HINT, hint, step};
+use crate::detail::caret::{Motion, TextCursor, words};
 use crate::reading_cursor::Move;
 
 pub(super) const OPEN_KEYS: &str = "alt-v";
@@ -50,6 +51,8 @@ pub(super) struct Open {
     fits: Vec<PathBuf>,
     incident: String,
     pub scroll: ScrollHandle,
+    /// The character cursor in its text, in vim style.
+    pub chars: TextCursor,
 }
 
 impl Default for Books {
@@ -164,6 +167,7 @@ impl DevopsPage {
             fits,
             incident: title,
             scroll: ScrollHandle::new(),
+            chars: TextCursor::default(),
         });
         self.run_cells(cx);
     }
@@ -178,6 +182,7 @@ impl DevopsPage {
         if let Some(open) = &mut self.books.open {
             open.path = path;
             open.scroll = ScrollHandle::new();
+            open.chars.reset();
             self.run_cells(cx);
         }
     }
@@ -193,9 +198,29 @@ impl DevopsPage {
     }
 
     pub(super) fn scroll_runbook(&mut self, m: Move, window: &Window, cx: &mut Context<Self>) {
-        let Some(open) = &self.books.open else { return };
-        super::scroll_to(&open.scroll, m, window);
+        let Some(open) = &mut self.books.open else {
+            return;
+        };
+        let at = |open: &Open| (open.chars.at.clone(), open.scroll.offset());
+        let (was, view) = (at(open), open.scroll.bounds());
+        let gone = |b: gpui::Bounds<_>| b.bottom() <= view.top() || b.top() >= view.bottom();
+        let step = matches!(m, Move::Lines(_) | Move::HalfPages(_));
+        // Charts and lists have no text for the cursor: past the last text, the keys scroll to them.
+        let past = step && open.chars.bounds(cx).is_some_and(gone);
+        let read = !past && (open.chars).read(m, window.line_height(), &open.scroll, cx);
+        if !read || at(open) == was {
+            super::scroll_to(&open.scroll, m, window);
+        }
         cx.notify();
+    }
+
+    /// `h`, `l`, `w`, `b`, `e`, `0` and `$` in its text.
+    pub(super) fn runbook_motion(&mut self, m: Motion, cx: &mut Context<Self>) {
+        if let Some(open) = &mut self.books.open
+            && open.chars.go(m, &open.scroll, cx)
+        {
+            cx.notify();
+        }
     }
 
     fn forget_cells(&mut self) {
@@ -401,7 +426,21 @@ impl DevopsPage {
         )
     }
 
-    pub(super) fn render_runbook(&mut self, cx: &mut Context<Self>) -> Option<AnyElement> {
+    pub(super) fn render_runbook(
+        &mut self,
+        keyed: bool,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        self.books.open.as_ref()?.chars.begin(cx);
+        let drawn = self.draw_runbook(cx);
+        let (_, again) = self.books.open.as_mut()?.chars.end(keyed, cx);
+        if again {
+            cx.notify();
+        }
+        drawn
+    }
+
+    fn draw_runbook(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let open = self.books.open.as_ref()?;
         let theme = cx.theme().clone();
         let book = self.books.get(&open.path);
@@ -463,7 +502,7 @@ impl DevopsPage {
             div()
                 .text_sm()
                 .text_color(theme.muted_foreground)
-                .child(text)
+                .child(words(text))
         };
         let mut page = v_flex().px_3().pb_3().gap_3();
         match book {
@@ -477,7 +516,7 @@ impl DevopsPage {
                             .debug_selector(|| "runbook".into())
                             .text_lg()
                             .font_weight(gpui::FontWeight::SEMIBOLD)
-                            .child(book.title.clone()),
+                            .child(words(book.title.clone())),
                     )
                     .child(muted(format!(
                         "{}. Reads {env}, the last {}.{}",
@@ -488,8 +527,16 @@ impl DevopsPage {
                 for (i, cell) in book.cells.iter().enumerate() {
                     page = page.child(match cell {
                         Cell::Text(text) => {
-                            TextView::markdown(("devops-book-text", i), text.clone())
-                                .selectable(true)
+                            let id = SharedString::from(format!("devops-book-text-{i}"));
+                            let vim = crate::keymap::ActiveKeys::get(cx).vim();
+                            let mut docs = open.chars.docs.borrow_mut();
+                            let state = vim.then(|| docs.view_for(id.clone(), text)).flatten();
+                            drop(docs);
+                            let view = match state {
+                                Some(state) => TextView::new(&state),
+                                None => TextView::markdown(id, text.clone()),
+                            };
+                            view.selectable(true)
                                 .style(crate::markdown::code_style())
                                 .on_link_click(|url, ev, _, cx| {
                                     crate::webview::open_click(url, ev, cx)

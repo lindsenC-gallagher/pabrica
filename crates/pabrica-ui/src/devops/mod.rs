@@ -2349,8 +2349,8 @@ impl DevopsPage {
     }
 
     /// The PagerDuty view: open incidents with Acknowledge and Resolve, and a link to each row.
-    fn render_pagerduty(&mut self, cx: &mut Context<Self>) -> AnyElement {
-        if let Some(book) = self.render_runbook(cx) {
+    fn render_pagerduty(&mut self, keyed: bool, cx: &mut Context<Self>) -> AnyElement {
+        if let Some(book) = self.render_runbook(keyed, cx) {
             return book;
         }
         let theme = cx.theme().clone();
@@ -3850,7 +3850,7 @@ impl Render for DevopsPage {
             DevopsView::Logs => self.render_logs(cx),
             DevopsView::Aws => self.render_aws(cx),
             DevopsView::Kubernetes => self.render_pods(window, cx),
-            DevopsView::Pagerduty => self.render_pagerduty(cx),
+            DevopsView::Pagerduty => self.render_pagerduty(self.focus.is_focused(window), cx),
         };
         let footer = self.error.clone().map(|e| {
             div()
@@ -3912,7 +3912,18 @@ impl Render for DevopsPage {
             .on_action(
                 cx.listener(|this, _: &ShowPagerduty, _, cx| this.go(DevopsView::Pagerduty, cx)),
             )
-            .key_context(CONTEXT)
+            .key_context(
+                match self.view == DevopsView::Pagerduty && self.books.open.is_some() {
+                    true => "DevopsPage Runbook",
+                    false => CONTEXT,
+                },
+            )
+            .map(|el| {
+                let this = cx.entity().downgrade();
+                crate::detail::caret::on_motions(el, move |m, _, cx| {
+                    let _ = this.update(cx, |p, cx| p.runbook_motion(m, cx));
+                })
+            })
             .on_key_down(cx.listener(Self::slash_key))
             .on_action(cx.listener(|this, _: &SignIn, _, cx| this.sign_in(cx)))
             .on_action(cx.listener(|this, _: &NextTab, _, cx| this.cycle_tab(true, cx)))

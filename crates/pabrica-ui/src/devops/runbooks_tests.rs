@@ -268,9 +268,23 @@ fn j_and_k_scroll_a_long_runbook() {
         let y = |cx: &mut VisualTestContext| {
             page.read_with(cx, |p, _| p.books.open.as_ref().unwrap().scroll.offset().y)
         };
-        press("j j j", cx);
-        assert!(y(cx) < px(0.));
-        press("k k k k", cx);
+        for _ in 0..60 {
+            press("j", cx);
+        }
+        let end = page.read_with(cx, |p, _| {
+            -p.books.open.as_ref().unwrap().scroll.max_offset().y
+        });
+        assert!(end < px(-100.), "{end:?}");
+        assert_eq!(y(cx), end, "j goes on past the last text");
+        for _ in 0..60 {
+            press("k", cx);
+        }
+        assert_eq!(y(cx), px(0.));
+        for _ in 0..12 {
+            press("ctrl-d", cx);
+        }
+        assert_eq!(y(cx), end);
+        press("g g", cx);
         assert_eq!(y(cx), px(0.));
     });
 }
@@ -352,5 +366,31 @@ fn the_menu_key_lists_the_rows_of_a_runbook() {
         press("alt-down alt-v", cx);
         let copied = crate::tab_scroll::menu_copies("j enter enter", cx);
         assert_eq!(copied.as_deref(), Some("worker-1"));
+    });
+}
+
+#[test]
+fn a_runbook_is_read_with_the_character_cursor_in_vim_style() {
+    on_books(&[("b.md", BOOK_MD)], |page, _, cx| {
+        press("alt-down alt-v", cx);
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        let letter = |cx: &mut VisualTestContext| {
+            page.read_with(cx, |p, cx| p.books.open.as_ref().unwrap().chars.letter(cx))
+        };
+        if !cx.update(|_, cx| crate::keymap::ActiveKeys::get(cx).vim()) {
+            assert_eq!(letter(cx), None, "the default style only scrolls");
+            return;
+        }
+        assert_eq!(letter(cx).as_deref(), Some("Q"), "Queue is stuck");
+        press("l", cx);
+        assert_eq!(letter(cx).as_deref(), Some("u"));
+        press("w", cx);
+        assert_eq!(letter(cx).as_deref(), Some("i"));
+        press("$", cx);
+        assert_eq!(letter(cx).as_deref(), Some("k"));
+        press("0 j j", cx);
+        assert_eq!(letter(cx).as_deref(), Some("R"), "Restart nothing yet.");
+        press("g g", cx);
+        assert_eq!(letter(cx).as_deref(), Some("Q"));
     });
 }

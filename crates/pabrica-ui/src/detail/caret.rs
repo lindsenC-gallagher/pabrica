@@ -204,7 +204,12 @@ impl Element for Words {
 
 /// The motion keys of a pane you read, for vim style. The detail pane lists its own in the keymap.
 pub fn vim_bindings() -> impl Iterator<Item = KeyBinding> {
-    const PANES: [&str; 3] = ["KeySheet", "QuestionText", "ChatPanel && !Input"];
+    const PANES: [&str; 4] = [
+        "KeySheet",
+        "QuestionText",
+        "ChatPanel && !Input",
+        "Runbook && !Input",
+    ];
     PANES.into_iter().flat_map(|c| {
         let c = Some(c);
         [
