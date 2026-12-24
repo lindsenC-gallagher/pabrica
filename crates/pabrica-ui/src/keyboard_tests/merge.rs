@@ -251,3 +251,102 @@ fn a_merge_that_is_not_ready_shows_why_and_no_button() {
         assert!(cx.debug_bounds("merge-waits").is_some());
     });
 }
+
+/// A plan of Ask Claude with five items and a 60-line comment: I can read all of it by key.
+#[test]
+fn a_long_plan_scrolls_by_key_and_says_there_is_more_below() {
+    big_stack(|| {
+        let item = |n: i32| {
+            let lines: Vec<String> = (0..60).map(|l| format!("> line {l} of it")).collect();
+            format!(
+                "\n\n{n} \"Fix login\"\nSystem.State: \"New\" -> \"Active\"\nNew comment:\n{}",
+                lines.join("\n")
+            )
+        };
+        let plan: String = (1..=5).map(item).collect();
+        let ask = format!("Change 5 work items in TFS?{plan}");
+        for style in super::answers::STYLES {
+            for (w, h) in [(1100., 700.), (640., 420.)] {
+                let mut app = gpui::TestAppContext::single();
+                let (ws, cx) = open(&mut app);
+                cx.update(|_, cx| keymap::apply(&Default::default(), style, cx));
+                cx.simulate_resize(gpui::size(gpui::px(w), gpui::px(h)));
+                let (engine, inbox) = pabrica_core::EngineHandle::channel();
+                ws.update_in(cx, |ws, window, cx| {
+                    ws.engine = engine;
+                    let text = crate::shell::panels::confirm_text(&ask, "workitem.change", true);
+                    ws.confirm("c1".into(), text, false, window, cx);
+                });
+                settle_question(cx);
+                let more = |cx: &mut VisualTestContext| {
+                    cx.run_until_parked();
+                    cx.update(|window, cx| window.draw(cx).clear(cx));
+                    let bottom = cx.debug_bounds("dialog-0").expect("a dialog").bottom();
+                    for b in ["confirm-OK", "confirm-Cancel"] {
+                        let at = cx.debug_bounds(b).expect(b);
+                        assert!(at.bottom() <= bottom && bottom <= gpui::px(h), "{b} {at:?}");
+                    }
+                    let (more, end) = (cx.debug_bounds("more-below"), cx.debug_bounds("text-end"));
+                    assert_ne!(more.is_some(), end.is_some(), "{style:?} {w}x{h}");
+                    more.is_some()
+                };
+                assert!(more(cx), "said before any key, {style:?} {w}x{h}");
+                for (to_end, back) in [("shift-g", "g g"), ("shift-g", "k"), ("shift-g", "up")] {
+                    cx.simulate_keystrokes(to_end);
+                    assert!(!more(cx), "{to_end}, {style:?} {w}x{h}");
+                    cx.simulate_keystrokes(back);
+                    assert!(more(cx), "{back}, {style:?} {w}x{h}");
+                }
+                for (down, up) in [
+                    ("j", "k"),
+                    ("down", "up"),
+                    ("ctrl-d", "ctrl-u"),
+                    ("ctrl-f", "ctrl-b"),
+                    ("pagedown", "pageup"),
+                ] {
+                    cx.simulate_keystrokes("g g");
+                    let mut n = 0;
+                    while more(cx) {
+                        cx.simulate_keystrokes(down);
+                        n += 1;
+                        assert!(n < 2000, "{down} never gets to the end, {style:?}");
+                    }
+                    assert!(n > 1, "{down}: {n}");
+                    cx.simulate_keystrokes(up);
+                    assert!(more(cx), "{up}, {style:?}");
+                }
+                let answers = |allow_only: bool| {
+                    (inbox.requests.drain())
+                        .filter(|e| match e.command {
+                            pabrica_core::Command::AppConfirm { allow, .. } => allow || !allow_only,
+                            _ => false,
+                        })
+                        .count()
+                };
+                assert_eq!(answers(false), 0, "a scroll key answers nothing");
+                cx.simulate_keystrokes("g g");
+                assert!(more(cx));
+                // Yes does not wait for the end of the text.
+                cx.simulate_keystrokes("alt-y");
+                cx.run_until_parked();
+                assert_eq!(answers(true), 1);
+            }
+        }
+    });
+}
+
+#[test]
+fn a_short_question_says_nothing_of_more() {
+    big_stack(|| {
+        let mut app = gpui::TestAppContext::single();
+        let (ws, cx) = open(&mut app);
+        ws.update_in(cx, |w, window, cx| {
+            let text = crate::shell::panels::confirm_text("Merge?\nInto main.", "pr.merge", true);
+            w.confirm("c1".into(), text, false, window, cx);
+        });
+        settle_question(cx);
+        assert!(cx.debug_bounds("confirm-Merge").is_some());
+        assert!(cx.debug_bounds("more-below").is_none());
+        assert!(cx.debug_bounds("text-end").is_none());
+    });
+}

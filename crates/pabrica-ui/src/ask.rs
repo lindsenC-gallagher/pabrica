@@ -8,15 +8,19 @@
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
+use gpui::prelude::FluentBuilder as _;
 use gpui::{
     App, InteractiveElement as _, IntoElement, KeyBinding, KeyBindingContextPredicate,
-    KeyDownEvent, Modifiers, NoAction, ParentElement as _, RenderOnce, SharedString, Styled as _,
-    Window,
+    KeyDownEvent, Modifiers, NoAction, ParentElement as _, Pixels, RenderOnce, ScrollHandle,
+    SharedString, StatefulInteractiveElement as _, Styled as _, Window, div, px,
 };
 use gpui_component::WindowExt as _;
 use gpui_component::button::{Button, ButtonVariant, ButtonVariants as _};
 use gpui_component::dialog::AlertDialog;
-use gpui_component::h_flex;
+use gpui_component::scroll::{Scrollbar, ScrollbarMode};
+use gpui_component::{ActiveTheme as _, h_flex, v_flex};
+
+use crate::reading_cursor::{self, Move};
 
 type Run = Rc<dyn Fn(&mut Window, &mut App)>;
 
@@ -97,18 +101,109 @@ impl Answer {
 
 /// Puts the answers in `alert`. Enter does nothing: it may be meant for what I was typing.
 pub fn answers(alert: AlertDialog, buttons: Vec<Answer>) -> AlertDialog {
-    answers_from(alert, buttons, None)
+    alert
+        .footer(Answers(buttons, None, None))
+        .on_ok(|_, _, _| false)
 }
 
-/// The same, for a question that came up by itself at `opened`.
+/// The same, for a question that came up by itself at `opened`, with a text the keys scroll.
 pub fn answers_from(
     alert: AlertDialog,
     buttons: Vec<Answer>,
-    opened: Option<Instant>,
+    opened: Instant,
+    text: &ScrollHandle,
 ) -> AlertDialog {
     alert
-        .footer(Answers(buttons, opened))
+        .footer(Answers(buttons, Some(opened), Some(text.clone())))
         .on_ok(|_, _, _| false)
+}
+
+/// A text of up to `max` high that scrolls, with a line under it that says when there is more.
+pub fn long_text<T: IntoElement>(
+    scroll: &ScrollHandle,
+    max: Pixels,
+    text: T,
+) -> impl IntoElement + use<T> {
+    v_flex()
+        .gap_1()
+        .child(
+            div()
+                .relative()
+                .child(
+                    div()
+                        .id("question-text")
+                        .max_h(max)
+                        .overflow_y_scroll()
+                        .track_scroll(scroll)
+                        .pr(px(crate::hover_scroll::GUTTER * 2.))
+                        .child(text),
+                )
+                .child(
+                    div()
+                        .absolute()
+                        .inset_0()
+                        .child(Scrollbar::vertical(scroll).mode(ScrollbarMode::Always)),
+                ),
+        )
+        .child(MoreBelow(scroll.clone()))
+}
+
+/// Says that the text goes on, and with which keys to read it. Empty for a text that fits.
+#[derive(IntoElement)]
+struct MoreBelow(ScrollHandle);
+
+impl RenderOnce for MoreBelow {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        // How far the text scrolls is known once it is laid out, which is after this.
+        let far = window.use_keyed_state("text-height", cx, |_, _| px(0.));
+        let (scroll, seen) = (self.0.clone(), far.clone());
+        let look = gpui::canvas(
+            move |_, window, cx| {
+                let now = scroll.max_offset().y;
+                if *seen.read(cx) != now {
+                    seen.update(cx, |far, _| *far = now);
+                    window.defer(cx, |window, _| window.refresh());
+                }
+            },
+            |_, _, _, _| {},
+        );
+        let far = *far.read(cx);
+        let more = self.0.offset().y > px(1.) - far;
+        let (id, says) = match more {
+            true => ("more-below", "More below."),
+            false => ("text-end", "End of the text."),
+        };
+        div()
+            .child(look.absolute().size_0())
+            .when(far > px(0.), |d| {
+                d.child(
+                    h_flex()
+                        .debug_selector(move || id.into())
+                        .flex_wrap()
+                        .gap_2()
+                        .text_xs()
+                        .when(!more, |d| d.text_color(cx.theme().muted_foreground))
+                        .child(says)
+                        .child(crate::keymap::key_hint("J / K"))
+                        .child(crate::keymap::key_hint("PageDown / PageUp"))
+                        .child("scroll"),
+                )
+            })
+    }
+}
+
+fn scroll_text(to: &ScrollHandle, by: Move, window: &mut Window) {
+    let (view, max) = (to.bounds().size.height, to.max_offset().y);
+    let mut at = to.offset();
+    at.y = match by {
+        Move::Lines(n) => at.y - window.line_height() * n * 2.,
+        Move::HalfPages(n) => at.y - view * 0.45 * n,
+        Move::Top | Move::To(_) => px(0.),
+        Move::Bottom => -max,
+    }
+    .clamp(-max, px(0.));
+    to.set_offset(at);
+    window.refresh();
 }
 
 /// A question with one act, on Alt and `letter`. Esc closes it.
@@ -150,6 +245,12 @@ const ALT: [&str; 26] = [
     "alt-u", "alt-v", "alt-w", "alt-x", "alt-y", "alt-z",
 ];
 
+/// The keys that scroll the text of a question. They answer nothing, so they need no Alt.
+pub fn text_keys() -> impl Iterator<Item = KeyBinding> {
+    let c = "QuestionText";
+    (reading_cursor::bindings(c).into_iter()).chain(reading_cursor::page_bindings(c))
+}
+
 /// Turns off the app's Alt keys while a question has the keys: Alt+D would open DevOps before the
 /// answer heard it. Must be bound last, as the later of two bindings wins.
 pub fn quiet_keys() -> impl Iterator<Item = KeyBinding> {
@@ -171,7 +272,7 @@ pub fn alt(ev: &KeyDownEvent) -> Option<&str> {
 
 /// The footer of a question dialog.
 #[derive(IntoElement)]
-struct Answers(Vec<Answer>, Option<Instant>);
+struct Answers(Vec<Answer>, Option<Instant>, Option<ScrollHandle>);
 
 /// If the question has the keys, and since when, if another one had them before.
 #[derive(Default)]
@@ -214,9 +315,31 @@ impl RenderOnce for Answers {
         let on_key = early.clone();
         let keys: Vec<_> = self.0.iter().map(|a| (a.key, a.run.clone())).collect();
         // They wrap, so a large font or a small window never pushes one out.
+        let context = match self.2 {
+            Some(_) => "Question QuestionText",
+            None => CONTEXT,
+        };
         h_flex()
-            .key_context(CONTEXT)
+            .key_context(context)
             .track_focus(&focus)
+            .when_some(self.2, |el, text| {
+                let go = move |by| {
+                    let text = text.clone();
+                    move |window: &mut Window| scroll_text(&text, by, window)
+                };
+                let (down, up) = (go(Move::Lines(1.)), go(Move::Lines(-1.)));
+                let (half, back) = (go(Move::HalfPages(1.)), go(Move::HalfPages(-1.)));
+                let (page, page_up) = (go(Move::HalfPages(2.)), go(Move::HalfPages(-2.)));
+                let (top, end) = (go(Move::Top), go(Move::Bottom));
+                el.on_action(move |_: &reading_cursor::Down, w, _| down(w))
+                    .on_action(move |_: &reading_cursor::Up, w, _| up(w))
+                    .on_action(move |_: &reading_cursor::HalfPageDown, w, _| half(w))
+                    .on_action(move |_: &reading_cursor::HalfPageUp, w, _| back(w))
+                    .on_action(move |_: &reading_cursor::PageDown, w, _| page(w))
+                    .on_action(move |_: &reading_cursor::PageUp, w, _| page_up(w))
+                    .on_action(move |_: &reading_cursor::Top, w, _| top(w))
+                    .on_action(move |_: &reading_cursor::Bottom, w, _| end(w))
+            })
             .w_full()
             .flex_wrap()
             .gap_2()

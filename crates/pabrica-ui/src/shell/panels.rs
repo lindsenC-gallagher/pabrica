@@ -1,8 +1,8 @@
 //! Side panels, the palette, engine events, screen reports, config and the top bar.
 
 use gpui::{
-    Context, Focusable, InteractiveElement, IntoElement, ParentElement, SharedString,
-    StatefulInteractiveElement, Styled, Window, div, px,
+    Context, Focusable, InteractiveElement, IntoElement, ParentElement, SharedString, Styled,
+    Window, div, px,
 };
 use gpui_component::{
     ActiveTheme, IconName, Sizable, WindowExt,
@@ -246,6 +246,7 @@ impl Workspace {
         let (engine, behind) = (self.engine.clone(), self.asked.behind.clone());
         let (question, ws) = (id.clone(), cx.entity().downgrade());
         let opened = cx.background_executor().now();
+        let scroll = gpui::ScrollHandle::new();
         let dialog = window.open_alert_dialog(cx, move |alert, window, cx| {
             let answer = |label: &'static str, key, allow: bool, for_connection: bool| {
                 let (engine, id, ws) = (engine.clone(), id.clone(), ws.clone());
@@ -283,13 +284,12 @@ impl Workspace {
             let alert = alert
                 .title(text.head.clone())
                 .width(px(560.))
-                .description(
-                    // Many settings scroll here, so the buttons are always in view.
+                // Many settings scroll here, so the buttons are always in view.
+                .description(ask::long_text(
+                    &scroll,
+                    window.viewport_size().height * 0.4,
                     v_flex()
-                        .id("confirm-text")
                         .gap_2()
-                        .max_h(window.viewport_size().height * 0.4)
-                        .overflow_y_scroll()
                         .child(text.body.clone())
                         .children(per_connection.then_some(
                             "Allow for 10 minutes covers every request on this connection.",
@@ -303,7 +303,7 @@ impl Workspace {
                         .children(
                             more.map(|m| div().debug_selector(|| "confirm-more".into()).child(m)),
                         ),
-                )
+                ))
                 .on_cancel(move |_, window, cx| {
                     if ask::too_early(opened, cx) {
                         return false;
@@ -319,7 +319,7 @@ impl Workspace {
                     }
                     true
                 });
-            ask::answers_from(alert, buttons, Some(opened))
+            ask::answers_from(alert, buttons, opened, &scroll)
         });
         self.asked.shown = Some((question, dialog));
     }

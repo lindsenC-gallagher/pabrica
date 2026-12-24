@@ -65,6 +65,8 @@ gpui::actions!(
         Leader,
         NextAppTab,
         PrevAppTab,
+        MoveAppTabLeft,
+        MoveAppTabRight,
         CloseAppTab,
         WebPageDown,
         WebPageUp,
@@ -538,6 +540,22 @@ pub static SHORTCUTS: &[Shortcut] = &[
         NAV,
         "Previous tab",
         true,
+    ),
+    s(
+        "ctrl-alt-pageup",
+        None,
+        || Box::new(MoveAppTabLeft),
+        NAV,
+        "Move the tab left",
+        false,
+    ),
+    s(
+        "ctrl-alt-pagedown",
+        None,
+        || Box::new(MoveAppTabRight),
+        NAV,
+        "Move the tab right",
+        false,
     ),
     s(
         "f5",
@@ -1826,6 +1844,7 @@ pub fn bind(cx: &mut App) {
         })
         .collect();
     cx.bind_keys(bindings.into_iter().chain(crate::ask::quiet_keys()));
+    cx.bind_keys(crate::ask::text_keys());
     // As in any menu: Space picks too, where the library has only Enter.
     let pick = gpui_component::dialog::Confirm { secondary: false };
     cx.bind_keys([KeyBinding::new("space", pick, Some("PopupMenu"))]);
