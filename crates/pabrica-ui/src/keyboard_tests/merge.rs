@@ -350,3 +350,51 @@ fn a_short_question_says_nothing_of_more() {
         assert!(cx.debug_bounds("text-end").is_none());
     });
 }
+
+/// An agent opened a page while a question was up: Alt+N went nowhere and page keys worked under it.
+#[test]
+fn a_page_opened_by_the_api_leaves_the_keys_with_the_open_question() {
+    use gpui::Focusable as _;
+    use pabrica_core::{Event, Route};
+    big_stack(|| {
+        let row = FakeState::sample().rows[0].id.clone();
+        let routes = [
+            Route::Logs,
+            Route::Devops(None),
+            Route::Settings(None),
+            Route::Entity(EntityRef::Row(row)),
+        ];
+        for style in super::answers::STYLES {
+            for route in routes.clone() {
+                let mut app = gpui::TestAppContext::single();
+                let (ws, cx) = open(&mut app);
+                cx.update(|_, cx| keymap::apply(&Default::default(), style, cx));
+                let (engine, inbox) = pabrica_core::EngineHandle::channel();
+                ws.update_in(cx, |w, window, cx| {
+                    w.engine = engine;
+                    let text = crate::shell::panels::confirm_text("Merge?", "pr.merge", false);
+                    w.confirm("c1".into(), text, false, window, cx);
+                });
+                settle_question(cx);
+                let to = route.clone();
+                ws.update_in(cx, |w, window, cx| {
+                    w.on_event(Event::Navigate { route: to }, window, cx)
+                });
+                settle(cx);
+                cx.simulate_keystrokes("alt-n");
+                cx.run_until_parked();
+                let no = (inbox.requests.drain())
+                    .any(|e| matches!(e.command, Command::AppConfirm { allow: false, .. }));
+                assert!(no, "{style:?}: Alt+N after {route:?}");
+                settle(cx);
+                cx.update(|w, cx| {
+                    assert!(!w.has_active_dialog(cx));
+                    let on = w
+                        .focused(cx)
+                        .is_some_and(|f| ws.read(cx).focus_handle(cx).contains(&f, w));
+                    assert!(on, "{style:?}: the page has the keys after {route:?}");
+                });
+            }
+        }
+    });
+}

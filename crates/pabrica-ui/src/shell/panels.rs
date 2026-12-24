@@ -116,6 +116,27 @@ impl Workspace {
         crate::key_sheet::open(window, cx);
     }
 
+    /// [`Self::go`] for the API. An open dialog keeps the keys: its answers must work, and the page
+    /// under it must not get them.
+    fn go_behind(
+        &mut self,
+        route: pabrica_core::Route,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let held = (window.has_active_dialog(cx))
+            .then(|| window.focused(cx))
+            .flatten();
+        self.go(route, window, cx);
+        if let Some(h) = held {
+            window.defer(cx, move |window, cx| {
+                if window.has_active_dialog(cx) {
+                    window.focus(&h, cx);
+                }
+            });
+        }
+    }
+
     pub(super) fn on_event(&mut self, ev: Event, window: &mut Window, cx: &mut Context<Self>) {
         match ev {
             Event::ThemeChanged { theme } => apply_theme(&theme, cx),
@@ -138,7 +159,7 @@ impl Workspace {
                 }
             }
             Event::LogsView { view } => {
-                self.go(pabrica_core::Route::Logs, window, cx);
+                self.go_behind(pabrica_core::Route::Logs, window, cx);
                 if self.page == Page::Logs {
                     self.logs
                         .update(cx, |l, cx| l.apply_view(*view, window, cx));
@@ -150,7 +171,7 @@ impl Workspace {
                 name,
             } => {
                 let kube = Some(pabrica_core::DevopsView::Kubernetes);
-                self.go(pabrica_core::Route::Devops(kube), window, cx);
+                self.go_behind(pabrica_core::Route::Devops(kube), window, cx);
                 let key = (context, namespace, name);
                 self.devops.update(cx, |d, cx| d.show_pod(key, cx));
             }
@@ -159,7 +180,7 @@ impl Workspace {
                 if self.palette.read(cx).has_focus(window, cx) {
                     window.close_dialog(cx);
                 }
-                self.go(route, window, cx)
+                self.go_behind(route, window, cx)
             }
             Event::Action { name } => self.run_named(&name, window, cx),
             Event::Focus => window.activate_window(),

@@ -102,7 +102,9 @@ fn every_page_fits_in_a_small_and_a_normal_window() {
 fn a_long_command_an_agent_asks_for_keeps_its_card_short() {
     big_stack(|| {
         let mut state = FakeState::sample();
-        let t = (state.tasks.iter_mut()).find(|t| t.block.is_some()).unwrap();
+        let t = (state.tasks.iter_mut())
+            .find(|t| t.block.is_some())
+            .unwrap();
         t.block = Some(pabrica_core::BlockReason::PermissionRequest {
             tool: "Bash".into(),
             detail: "cargo test --workspace --all-features && ".repeat(30),
