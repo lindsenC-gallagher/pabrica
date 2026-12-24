@@ -198,7 +198,8 @@ pub fn on_jumps<V: 'static, E: gpui::InteractiveElement>(
     cx: &mut gpui::Context<V>,
     go: fn(&mut V, Jump, &mut gpui::Window, &mut gpui::Context<V>),
 ) -> E {
-    el.on_action(cx.listener(move |v, _: &SelectFirst, w, cx| go(v, Jump::First, w, cx)))
+    crate::item_menu::on_key(el, cx)
+        .on_action(cx.listener(move |v, _: &SelectFirst, w, cx| go(v, Jump::First, w, cx)))
         .on_action(cx.listener(move |v, _: &SelectLast, w, cx| go(v, Jump::Last, w, cx)))
         .on_action(cx.listener(move |v, _: &HalfPageDown, w, cx| go(v, Jump::HalfDown, w, cx)))
         .on_action(cx.listener(move |v, _: &HalfPageUp, w, cx| go(v, Jump::HalfUp, w, cx)))
@@ -761,6 +762,14 @@ pub static SHORTCUTS: &[Shortcut] = &[
         TOOLS,
         "Pause or resume the agent queue",
         true,
+    ),
+    s(
+        "shift-f10",
+        None,
+        || Box::new(gpui_component::menu::ShowContextMenu),
+        TOOLS,
+        "The right-click menu of the selected item",
+        false,
     ),
     s(
         "?",
@@ -1874,6 +1883,14 @@ pub static VIM_SHORTCUTS: &[Shortcut] = &[
         "Leader menu",
         false,
     ),
+    s(
+        "g m",
+        Some(NOT_TYPING),
+        || Box::new(gpui_component::menu::ShowContextMenu),
+        VIM_GROUP,
+        "The right-click menu of the selected item",
+        false,
+    ),
     // Esc in the search box leaves it rather than closing search: j and k then move, Esc closes.
     s(
         "escape",
@@ -1960,7 +1977,18 @@ pub fn bind(cx: &mut App) {
     cx.bind_keys(crate::ask::text_keys());
     // As in any menu: Space picks too, where the library has only Enter.
     let pick = gpui_component::dialog::Confirm { secondary: false };
-    cx.bind_keys([KeyBinding::new("space", pick, Some("PopupMenu"))]);
+    let menu = Some("PopupMenu");
+    cx.bind_keys([KeyBinding::new("space", pick, menu)]);
+    // `j` and `k` would else move the list behind the menu. The library exports no type for these.
+    let inside = KeyBindingContextPredicate::parse("PopupMenu")
+        .ok()
+        .map(Rc::new);
+    for (keys, name) in [("j", "ui::SelectDown"), ("k", "ui::SelectUp")] {
+        if let Ok(step) = cx.build_action(name, None) {
+            cx.bind_keys(KeyBinding::load(keys, step, inside.clone(), false, None, cx).ok());
+        }
+    }
+    crate::item_menu::init(cx);
     let tabs = crate::form_frame::tab_keys(cx);
     cx.bind_keys(tabs);
     cx.on_action(|_: &Quit, cx| crate::unsaved::quit(cx));

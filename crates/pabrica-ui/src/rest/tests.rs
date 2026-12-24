@@ -2171,3 +2171,23 @@ fn normal_mode_has_a_block_over_the_letter_and_insert_mode_has_not() {
         cx.simulate_keystrokes("escape");
     }
 }
+
+#[test]
+fn a_key_opens_the_menu_of_a_file_in_the_list() {
+    let mut app = gpui::TestAppContext::single();
+    app.update(crate::item_menu::init);
+    let d = folder();
+    let (page, cx) = open(&mut app, d.path().to_path_buf());
+    page.update_in(cx, |p, window, cx| p.focus_editor(window, cx));
+    cx.simulate_keystrokes("ctrl-shift-e g g");
+    cx.run_until_parked();
+    cx.update(|window, cx| window.draw(cx).clear(cx));
+    cx.simulate_keystrokes("shift-f10");
+    cx.run_until_parked();
+    cx.update(|window, cx| window.draw(cx).clear(cx));
+    let stack = cx.update(|window, _| window.context_stack());
+    assert!(stack.iter().any(|c| c.contains("PopupMenu")));
+    cx.simulate_keystrokes("down enter");
+    cx.run_until_parked();
+    assert!(page.read_with(cx, |p, _| p.renaming.is_some()), "Rename");
+}

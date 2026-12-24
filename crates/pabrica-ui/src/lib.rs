@@ -17,6 +17,7 @@ mod form_frame;
 mod history;
 mod hover_scroll;
 mod kept;
+mod item_menu;
 mod key_sheet;
 mod keymap;
 mod leader;

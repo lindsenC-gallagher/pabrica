@@ -89,6 +89,7 @@ These keys do the same on every page, panel and list, in both key styles. `keybo
 | `Ctrl+D`, `Ctrl+U` | Half a page down and up. In a list without measured rows, ten items. | Timesheet: a week has a handful of lines. |
 | `d`, `u` | The same as `Ctrl+D` and `Ctrl+U`. | Board: `d d` closes a row and `u` updates the branch. Todo: due date and undo. Timesheet: day type and undo my changes. |
 | `Ctrl+F`, `Ctrl+B` | A page down and up in text: the Detail pane, Ask Claude, the Key sheet, Unsaved text and a question. | Other pages and lists: Forward and Back in vim style. In the default style `Ctrl+B` collapses the sidebar and `Ctrl+F` does nothing. DevOps: `Ctrl+F` goes to the filter. Logs: find and bookmark. Search, Links: nothing, as a dialog has no Back. |
+| `Shift+F10`, `g m` in vim style | The right-click menu of the selected item. | Text, the Sidebar and lists with no such menu: nothing. |
 | `]`, `[` | Next and previous tab. | Timesheet: the week after and before. DevOps: its views are on `Ctrl+PageDown` and `Ctrl+PageUp`. Todo, History, Settings, Sidebar, Ask Claude, Key sheet, Search, Links, REST list, Unsaved text: no tabs. |
 
 - **A web page** (a web tab or PRs) takes `d`, `u`, `Ctrl+D`, `Ctrl+U`, `Ctrl+F` and `Ctrl+B` in vim style.

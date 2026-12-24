@@ -1376,9 +1376,11 @@ impl RestPage {
         let cursor = self.cursor;
         let mut at = 0;
         // Draws the cursor on the next item in line.
-        let mut mark = move |d: gpui::Stateful<gpui::Div>, cx: &App| {
+        let mut mark = move |d: gpui::Stateful<gpui::Div>, cx: &Context<Self>| {
             at += 1;
-            crate::theme::keyboard_cursor(d, at - 1 == cursor, keyed, cx)
+            let here = at - 1 == cursor;
+            crate::theme::keyboard_cursor(d, here, keyed, cx)
+                .children(here.then(|| crate::item_menu::here(cx)))
         };
         let mut list = v_flex()
             .id("rest-files")

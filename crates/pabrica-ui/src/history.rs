@@ -528,6 +528,7 @@ impl Render for HistoryPage {
                         .py_1()
                         .rounded_md()
                         .map(|d| crate::theme::keyboard_cursor(d, selected, keyed, cx))
+                        .children(selected.then(|| crate::item_menu::here(cx)))
                         .hover(|d| d.bg(theme.secondary))
                         .on_click(cx.listener(move |this, ev: &gpui::ClickEvent, _, cx| {
                             this.sel = Some(id.clone());

@@ -1477,6 +1477,7 @@ impl ChatPanel {
             .map(|t| crate::copy::hover_button(("chat-copy", ix), group.clone(), t));
         let copies: Vec<(&'static str, String)> =
             copy.into_iter().map(|t| ("Copy message", t)).collect();
+        let menu = (self.at() == Some(Stop::Message(ix))).then(|| crate::item_menu::here(cx));
         if m.role == ChatRole::User {
             if let Some(label) = &m.context_label {
                 col = col.child(
@@ -1495,6 +1496,7 @@ impl ChatPanel {
                         .max_w_full()
                         .gap_1()
                         .items_start()
+                        .children(menu)
                         .children(copy_button)
                         .child(
                             div()
@@ -1537,6 +1539,7 @@ impl ChatPanel {
                     .group(group)
                     .gap_1()
                     .items_start()
+                    .children(menu)
                     .child(
                         div()
                             .flex_1()
@@ -2104,6 +2107,7 @@ impl Render for ChatPanel {
                 let _ = this.update(cx, |p, cx| p.motion(m, cx));
             })
         })
+        .map(|el| crate::item_menu::on_key(el, cx))
         .key_context("ChatPanel")
         .on_action(cx.listener(|p, _: &StopAnswer, _, cx| {
             if p.convo.busy {

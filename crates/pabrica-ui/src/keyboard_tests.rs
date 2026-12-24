@@ -22,6 +22,8 @@ mod cursor;
 mod every_page;
 #[path = "keyboard_tests/forms.rs"]
 mod forms;
+#[path = "keyboard_tests/item_menu.rs"]
+mod item_menu;
 #[path = "keyboard_tests/notes.rs"]
 mod notes;
 #[path = "keyboard_tests/pages_fit.rs"]

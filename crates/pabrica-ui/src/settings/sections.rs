@@ -107,7 +107,7 @@ impl SettingsPage {
             );
         }
         let copies = copy_items(path, title, help, pabrica_config::lookup(&self.value, path));
-        let left = left.context_menu(move |menu, _, _| crate::copy::menu(menu, &copies));
+
         let mut col = v_flex().gap_1().py_2().child(
             h_flex()
                 .gap_4()
@@ -118,7 +118,10 @@ impl SettingsPage {
         if let Some(e) = self.errors.get(path) {
             col = col.child(div().text_xs().text_color(theme.danger).child(e.clone()));
         }
-        self.revealing(path, col, cx)
+        // On the whole row, which has the focus, so its menu opens by key too.
+        let row = self.revealing(path, col, cx);
+        let row = row.id(SharedString::from(format!("{path}-row")));
+        gpui::div().child(row.context_menu(move |menu, _, _| crate::copy::menu(menu, &copies)))
     }
 
     pub(super) fn text(

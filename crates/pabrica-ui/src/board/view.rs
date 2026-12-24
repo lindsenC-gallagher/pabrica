@@ -1199,6 +1199,7 @@ fn row_header(
         .on_click(cx.listener(move |this, _, _, cx| this.click(Sel::Row(click_id.clone()), cx)))
         .relative()
         .children(selected.then(|| this.cursor_mark(cx)))
+        .children(selected.then(|| crate::item_menu::here(cx)))
         .child(
             h_flex()
                 .gap_2()
@@ -1403,6 +1404,7 @@ fn card(
         .on_click(cx.listener(move |this, _, _, cx| this.click(Sel::Task(click_id.clone()), cx)))
         .relative()
         .children(selected.then(|| this.cursor_mark(cx)))
+        .children(selected.then(|| crate::item_menu::here(cx)))
         .child(div().text_sm().child(title))
         .child(meta);
     if let Some(s) = &t.session {

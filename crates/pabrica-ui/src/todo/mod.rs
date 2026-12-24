@@ -1602,6 +1602,7 @@ impl TodoPage {
             .py_1()
             .rounded_md()
             .map(|d| crate::theme::keyboard_cursor(d, selected, keyed, cx))
+            .children(selected.then(|| crate::item_menu::here(cx)))
             .when(section == TodoSection::Overdue, |d| {
                 d.border_l_2().border_color(theme.danger)
             })
