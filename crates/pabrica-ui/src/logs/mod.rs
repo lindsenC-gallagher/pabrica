@@ -21,7 +21,7 @@ use gpui::{
 use gpui_component::button::{Button, ButtonVariants};
 use gpui_component::input::{Input, InputEvent, InputState};
 use gpui_component::tooltip::Tooltip;
-use gpui_component::{ActiveTheme, Selectable, Sizable, h_flex, v_flex};
+use gpui_component::{ActiveTheme, Icon, IconName, Selectable, Sizable, Size, h_flex, v_flex};
 use pabrica_core::{EngineHandle, LogsView};
 use pabrica_logs::filter::{Rule, RuleSet};
 use pabrica_logs::view::bookmarks::{Bookmarks, bookmarks_path};
@@ -34,6 +34,7 @@ use pabrica_logs::{MatchKind, Matcher, concat};
 use viewer::{LogTab, ViewOpts};
 
 use crate::keymap::Jump;
+use crate::tab_strip;
 
 gpui::actions!(
     logs,
@@ -50,6 +51,8 @@ gpui::actions!(
         CloseTab,
         NextTab,
         PrevTab,
+        MoveTabLeft,
+        MoveTabRight,
         LineDown,
         LineUp,
         PageDown,
@@ -120,6 +123,8 @@ fn bind(cx: &mut App) {
         K::new("ctrl-w", CloseTab, c),
         K::new("ctrl-pagedown", NextTab, c),
         K::new("ctrl-pageup", PrevTab, c),
+        K::new("ctrl-shift-pagedown", MoveTabRight, c),
+        K::new("ctrl-shift-pageup", MoveTabLeft, c),
         K::new("alt-f", ToggleFollow, c),
         K::new("alt-c", ToggleCloud, c),
         K::new("escape", Escape, c),
@@ -189,6 +194,7 @@ pub struct LogsPage {
     settings: LogSettings,
     bookmarks: Bookmarks,
     tabs: Vec<Entity<LogTab>>,
+    strip: tab_strip::Strip,
     active: usize,
     /// The tab shown beside the active one.
     split: Option<usize>,
@@ -282,6 +288,7 @@ impl LogsPage {
             settings,
             bookmarks,
             tabs: Vec::new(),
+            strip: Default::default(),
             active: 0,
             split: None,
             sync_time: true,
@@ -682,6 +689,14 @@ impl LogsPage {
         cx.notify();
     }
 
+    fn move_tab(&mut self, from: usize, to: usize, cx: &mut Context<Self>) {
+        if tab_strip::shift(&mut self.tabs, from, to) {
+            self.active = tab_strip::moved(self.active, from, to);
+            self.split = self.split.map(|s| tab_strip::moved(s, from, to));
+            cx.notify();
+        }
+    }
+
     fn close_tab(&mut self, i: usize, cx: &mut Context<Self>) {
         if i >= self.tabs.len() {
             return;
@@ -967,63 +982,54 @@ impl LogsPage {
 
     // --- render -------------------------------------------------------------
 
-    fn tab_strip(&self, cx: &mut Context<Self>) -> AnyElement {
+    fn tab_strip(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        if self.tabs.is_empty() {
+            return None;
+        }
         let theme = cx.theme().clone();
-        let mut strip = h_flex().gap_1().flex_wrap();
+        let mut tabs = Vec::new();
         for (i, t) in self.tabs.iter().enumerate() {
             let t = t.read(cx);
             let alerts = t.doc.alert_hits;
-            let following = t.doc.tailer.is_some();
-            let label = format!(
-                "{}{}{}",
-                t.title,
-                if following { " ⟳" } else { "" },
-                if alerts > 0 {
-                    format!(" ▲{alerts}")
-                } else {
-                    String::new()
-                }
-            );
-            strip = strip.child(
-                h_flex()
-                    .id(("logs-tab", i))
+            let marks = h_flex()
+                .gap_1()
+                .pl_2()
+                .when(Some(i) == self.split, |d| {
+                    d.child(Icon::new(IconName::PanelRight).xsmall())
+                })
+                .when(t.doc.tailer.is_some(), |d| d.child("⟳"))
+                .when(alerts > 0, |d| {
+                    d.child(div().text_color(theme.danger).child(format!("▲{alerts}")))
+                });
+            let marked = Some(i) == self.split || t.doc.tailer.is_some() || alerts > 0;
+            let x = Button::new(("logs-tab-close", i))
+                .debug_selector(move || format!("logs-tab-x-{i}"))
+                .icon(IconName::Close)
+                .tooltip("Close (Ctrl+W)")
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    cx.stop_propagation();
+                    this.close_tab(i, cx)
+                }));
+            let tip = "Drag it, or press Ctrl+Shift+PageUp or PageDown, to move it";
+            tabs.push(
+                tab_strip::tab(t.title.clone(), tip, x)
                     .debug_selector(move || format!("logs-tab-{i}"))
-                    .px_2()
-                    .py_0p5()
-                    .gap_1()
-                    .rounded_md()
-                    .cursor_pointer()
-                    .border_1()
-                    .border_color(if i == self.active {
-                        theme.primary
-                    } else {
-                        theme.border
-                    })
-                    .when(Some(i) == self.split, |d| d.bg(theme.accent))
-                    .when(alerts > 0, |d| d.text_color(theme.danger))
-                    .text_sm()
-                    .child(label)
-                    .child(
-                        Button::new(("logs-tab-close", i))
-                            .debug_selector(move || format!("logs-tab-x-{i}"))
-                            .icon(gpui_component::IconName::Close)
-                            .ghost()
-                            .xsmall()
-                            // Its key closes it: Tab need not stop at each file.
-                            .tab_stop(false)
-                            .tooltip("Close (Ctrl+W)")
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                cx.stop_propagation();
-                                this.close_tab(i, cx)
-                            })),
-                    )
+                    .when(marked, |d| d.prefix(marks))
                     .on_aux_click(crate::middle_click::middle_click(
                         cx.listener(move |this, _, _, cx| this.close_tab(i, cx)),
                     ))
-                    .on_click(cx.listener(move |this, _, _, cx| this.show_tab(i, cx))),
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        this.show_tab(i, cx);
+                        window.focus(&this.focus, cx);
+                    })),
             );
         }
-        strip.into_any_element()
+        let me = cx.entity().downgrade();
+        let on_move = move |from, to, _: &mut Window, cx: &mut App| {
+            let _ = me.update(cx, |this, cx| this.move_tab(from, to, cx));
+        };
+        let strip = (self.strip).render("logs-tabs", Size::Small, tabs, Some(self.active), on_move);
+        Some(strip.into_any_element())
     }
 
     fn toolbar(&self, cx: &mut Context<Self>) -> AnyElement {
@@ -1517,6 +1523,12 @@ impl Render for LogsPage {
                     this.show_tab((this.active + 1) % this.tabs.len(), cx)
                 }
             }))
+            .on_action(cx.listener(|this, _: &MoveTabLeft, _, cx| {
+                this.move_tab(this.active, this.active.saturating_sub(1), cx)
+            }))
+            .on_action(cx.listener(|this, _: &MoveTabRight, _, cx| {
+                this.move_tab(this.active, this.active + 1, cx)
+            }))
             .on_action(cx.listener(|this, _: &PrevTab, _, cx| {
                 if !this.tabs.is_empty() {
                     let n = this.tabs.len();
@@ -1623,7 +1635,7 @@ impl Render for LogsPage {
                     cx.write_to_clipboard(ClipboardItem::new_string(text));
                 }
             }))
-            .child(h_flex().px_3().pt_2().gap_2().child(self.tab_strip(cx)))
+            .children(self.tab_strip(cx))
             .child(
                 h_flex()
                     .flex_1()
@@ -1757,6 +1769,67 @@ mod tests {
                     let t = p.active_tab().unwrap().read(cx);
                     assert_eq!((t.title.as_str(), t.doc.detail_line), ("b.log", None));
                 });
+            },
+        );
+    }
+
+    #[test]
+    fn the_strip_of_logs_shows_the_open_one_and_moves_tabs_by_drag_and_key() {
+        let dir = tempfile::tempdir().unwrap();
+        let files: Vec<PathBuf> = (0..12)
+            .map(|i| dir.path().join(format!("service-{i}.log")))
+            .collect();
+        files
+            .iter()
+            .for_each(|f| std::fs::write(f, "one\n").unwrap());
+        crate::link_picker::on_page(
+            |window, cx| {
+                let engine = pabrica_core::fixtures::FakeEngine::start();
+                cx.new(|cx| LogsPage::new(engine, window, cx))
+            },
+            move |page, cx| {
+                cx.simulate_resize(gpui::size(px(700.), px(500.)));
+                page.update(cx, |p, cx| {
+                    p.dir = dir.path().join("settings");
+                    p.settings = LogSettings::default();
+                    files.iter().for_each(|f| assert!(p.open_path(f, cx)));
+                });
+                cx.run_until_parked();
+                let focus = page.read_with(cx, |p, _| p.focus.clone());
+                let names = |cx: &mut gpui::VisualTestContext| -> Vec<String> {
+                    page.read_with(cx, |p, cx| {
+                        let name = |t: &Entity<LogTab>| t.read(cx).title.replace(".log", "");
+                        p.tabs.iter().map(name).collect()
+                    })
+                };
+                let seen = |i: usize, cx: &mut gpui::VisualTestContext| {
+                    let strip = page.read_with(cx, |p, _| p.strip.view());
+                    tab_strip::in_view(format!("logs-tab-{i}"), strip, cx)
+                };
+                assert!(seen(11, cx) && !seen(0, cx), "the log just opened");
+                cx.simulate_keystrokes("ctrl-pagedown");
+                assert!(seen(0, cx) && !seen(11, cx), "wrapped to the first");
+                // The keys are in a box: a click on a tab brings them back to the page.
+                cx.simulate_keystrokes("/");
+                assert!(!cx.update(|w, _| focus.is_focused(w)));
+                let at = cx.debug_bounds("logs-tab-1").unwrap().center();
+                cx.simulate_click(at, gpui::Modifiers::default());
+                assert!(cx.update(|w, _| focus.is_focused(w)));
+                assert_eq!(page.read_with(cx, |p, _| p.active), 1);
+
+                tab_strip::drag("logs-tab-1", "logs-tab-2", true, cx);
+                assert_eq!(names(cx)[..3], ["service-0", "service-2", "service-1"]);
+                assert_eq!(
+                    page.read_with(cx, |p, _| p.active),
+                    2,
+                    "the same log is open"
+                );
+                assert!(cx.update(|w, _| focus.is_focused(w)), "after a drag");
+                cx.simulate_keystrokes("ctrl-shift-pageup ctrl-shift-pageup ctrl-shift-pageup");
+                assert_eq!(names(cx)[..3], ["service-1", "service-0", "service-2"]);
+                cx.simulate_keystrokes("ctrl-shift-pagedown");
+                assert_eq!(page.read_with(cx, |p, _| p.active), 1);
+                assert_eq!(names(cx)[1], "service-1");
             },
         );
     }

@@ -309,6 +309,15 @@ impl Workspace {
         } else if is(&keymap::PrevAppTab) {
             self.step_tab(false, cx);
             self.focus_page(window, cx);
+        } else if is(&keymap::MoveAppTabLeft) || is(&keymap::MoveAppTabRight) {
+            if let Some(i) = self.active_tab {
+                let to = if is(&keymap::MoveAppTabLeft) {
+                    i.saturating_sub(1)
+                } else {
+                    i + 1
+                };
+                self.move_tab(i, to, cx);
+            }
         } else if is(&keymap::CloseAppTab) {
             self.close_shown_tab(cx);
             self.focus_page(window, cx);

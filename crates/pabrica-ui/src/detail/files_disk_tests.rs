@@ -1275,6 +1275,60 @@ fn a_click_on_a_files_button_works_and_leaves_the_keys_in_the_text() {
 }
 
 #[test]
+fn the_strip_of_files_shows_the_open_one_and_moves_tabs_by_drag_and_key() {
+    for mode in KEYS {
+        with_tab(b"one\n", move |tab, cx| {
+            cx.simulate_resize(gpui::size(px(700.0), px(500.0)));
+            for i in 0..12 {
+                std::fs::write(tab.dir.path().join(format!("file-{i:02}.txt")), "x\n").unwrap();
+                tab.open(&format!("file-{i:02}.txt"), cx);
+                tab.files
+                    .update(cx, |f, _| f.tabs.last_mut().unwrap().preview = false);
+            }
+            mode.on(&tab, cx);
+            settle(&tab, cx);
+            let names = |cx: &mut VisualTestContext| -> Vec<String> {
+                let name = |t: &FileTab| t.path.file_stem().unwrap().to_string_lossy().into_owned();
+                (tab.files).read_with(cx, |f, _| f.tabs.iter().map(name).collect())
+            };
+            let seen = |i: usize, cx: &mut VisualTestContext| {
+                let strip = tab.files.read_with(cx, |f, _| f.strip.view());
+                crate::tab_strip::in_view(format!("file-tab-{i}"), strip, cx)
+            };
+            let in_text = |cx: &mut VisualTestContext| {
+                let e = tab.files.read_with(cx, |f, _| f.editor.clone()).unwrap();
+                cx.update(|w, cx| e.focus_handle(cx).is_focused(w))
+            };
+            let last = names(cx).len() - 1;
+            let first = last - 11;
+            assert!(seen(last, cx) && !seen(first, cx), "{mode:?}");
+            press("ctrl-pagedown", &tab, cx);
+            assert!(seen(0, cx) && in_text(cx), "{mode:?}");
+            let tree = tab.files.read_with(cx, |f, _| f.tree_focus.clone());
+            for id in ["file-tab-1", "file-tab-0", "file-tab-0"] {
+                for from_tree in [false, true] {
+                    if from_tree {
+                        cx.update(|w, cx| w.focus(&tree, cx));
+                    }
+                    cx.update(|w, cx| w.draw(cx).clear(cx));
+                    let at = cx.debug_bounds(id).unwrap().center();
+                    cx.simulate_click(at, gpui::Modifiers::default());
+                    settle(&tab, cx);
+                    assert!(in_text(cx), "{id} {mode:?}");
+                }
+            }
+            let was = names(cx);
+            crate::tab_strip::drag("file-tab-0", "file-tab-1", true, cx);
+            assert_eq!(names(cx)[..2], [was[1].clone(), was[0].clone()], "{mode:?}");
+            press("ctrl-shift-pageup", &tab, cx);
+            assert_eq!(names(cx), was, "{mode:?}");
+            press("ctrl-shift-pageup ctrl-shift-pagedown", &tab, cx);
+            assert_eq!(names(cx)[1], was[0], "{mode:?}");
+        });
+    }
+}
+
+#[test]
 fn a_tree_of_5000_rows_builds_the_rows_in_view_and_keeps_the_cursor_there() {
     use crate::keymap::KeymapStyle;
     for style in [KeymapStyle::Vim, KeymapStyle::Default] {

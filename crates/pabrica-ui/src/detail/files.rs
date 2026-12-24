@@ -84,6 +84,8 @@ gpui::actions!(
         ToggleOutline,
         NextTab,
         PrevTab,
+        MoveTabLeft,
+        MoveTabRight,
         NextProblem,
         PrevProblem,
         ToggleProblems,
@@ -462,6 +464,7 @@ pub struct FilesView {
     /// The next file shown takes the keys (after quick open).
     focus_editor: bool,
     tabs: Vec<FileTab>,
+    strip: crate::tab_strip::Strip,
     /// Long lines wrap (Alt+Z), for every file in this tab.
     wrap: bool,
     minimap_on: bool,
@@ -535,6 +538,8 @@ impl FilesView {
                 KeyBinding::new(OUTLINE_KEYS, ToggleOutline, Some(CONTEXT)),
                 KeyBinding::new("ctrl-pagedown", NextTab, Some(CONTEXT)),
                 KeyBinding::new("ctrl-pageup", PrevTab, Some(CONTEXT)),
+                KeyBinding::new("ctrl-shift-pagedown", MoveTabRight, Some(CONTEXT)),
+                KeyBinding::new("ctrl-shift-pageup", MoveTabLeft, Some(CONTEXT)),
                 KeyBinding::new("f8", NextProblem, Some(CONTEXT)),
                 KeyBinding::new("shift-f8", PrevProblem, Some(CONTEXT)),
                 KeyBinding::new(PEEK_KEYS, PeekDefinition, Some(CONTEXT)),
@@ -654,6 +659,7 @@ impl FilesView {
             quick: None,
             focus_editor: false,
             tabs: Vec::new(),
+            strip: Default::default(),
             wrap: false,
             minimap_on: true,
             minimap: files_minimap::Minimap::default(),
@@ -723,7 +729,30 @@ impl FilesView {
         };
         let to = (i as isize + by).rem_euclid(n) as usize;
         let path = self.tabs[to].path.clone();
-        self.open_at(path, None, window, cx);
+        self.show_tab(path, window, cx);
+    }
+
+    /// Shows the file of a tab. Its text takes the keys.
+    fn show_tab(&mut self, path: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
+        match &self.editor {
+            Some(e) if self.selected.as_ref() == Some(&path) => {
+                e.update(cx, |e, cx| e.focus(window, cx))
+            }
+            _ => {
+                self.focus_editor = true;
+                self.open_at(path, None, window, cx);
+            }
+        }
+    }
+
+    fn move_tab(&mut self, by: isize, cx: &mut Context<Self>) {
+        let Some(i) = self.active_tab() else {
+            return;
+        };
+        let to = i.saturating_add_signed(by);
+        if crate::tab_strip::shift(&mut self.tabs, i, to) {
+            cx.notify();
+        }
     }
 
     /// Closes tab `i`. Unsaved edits in it stay as a draft, as when the row detail closes (E6).
@@ -742,6 +771,9 @@ impl FilesView {
         match self.tabs.get(i.min(self.tabs.len().saturating_sub(1))) {
             Some(t) => {
                 let path = t.path.clone();
+                // The text had the keys: the next file gets them.
+                let keyed = |e: &Entity<EditorState>| e.focus_handle(cx).is_focused(window);
+                self.focus_editor |= self.editor.as_ref().is_some_and(keyed);
                 self.open_at(path, None, window, cx);
             }
             None => {
@@ -2217,6 +2249,8 @@ impl Render for FilesView {
             .on_action(cx.listener(|v, _: &ToggleOutline, _, cx| v.toggle_outline(cx)))
             .on_action(cx.listener(|v, _: &NextTab, w, cx| v.step_tab(1, w, cx)))
             .on_action(cx.listener(|v, _: &PrevTab, w, cx| v.step_tab(-1, w, cx)))
+            .on_action(cx.listener(|v, _: &MoveTabLeft, _, cx| v.move_tab(-1, cx)))
+            .on_action(cx.listener(|v, _: &MoveTabRight, _, cx| v.move_tab(1, cx)))
             .on_action(cx.listener(|v, _: &NextProblem, w, cx| v.step_problem(true, w, cx)))
             .on_action(cx.listener(|v, _: &PrevProblem, w, cx| v.step_problem(false, w, cx)))
             .on_action(cx.listener(|v, _: &ToggleProblems, _, cx| {

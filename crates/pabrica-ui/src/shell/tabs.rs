@@ -1,23 +1,19 @@
 //! App tabs: web pages, Files, the pod pane, sign-in terminals and previews.
 
-use gpui::prelude::FluentBuilder as _;
-
 use gpui::{
     AppContext, Context, Entity, Focusable, InteractiveElement, IntoElement, ParentElement,
     StatefulInteractiveElement, Styled, Subscription, Window, div, px,
 };
 use gpui_component::{
-    ActiveTheme, Icon, IconName, Sizable,
-    button::{Button, ButtonVariants},
-    h_flex,
-    notification::Notification,
-    tooltip::Tooltip,
+    ActiveTheme, Icon, IconName, Sizable, Size, button::Button, notification::Notification,
+    tab::Tab as ComponentTab, tooltip::Tooltip,
 };
 use pabrica_core::{Command, EntityRef, Route, RowId};
 
 use crate::detail::files::FilesView;
 use crate::detail::{DetailEvent, DetailPane, SessionTabs};
 use crate::middle_click::middle_click;
+use crate::tab_strip;
 use crate::webview::review::ShowThread;
 use crate::webview::{CloseTab, NewTab, WebPane};
 
@@ -566,52 +562,37 @@ impl Workspace {
         cx.notify();
     }
 
+    /// Puts tab `from` where `to` is.
+    pub(super) fn move_tab(&mut self, from: usize, to: usize, cx: &mut Context<Self>) {
+        if tab_strip::shift(&mut self.tabs, from, to) {
+            self.active_tab = self.active_tab.map(|a| tab_strip::moved(a, from, to));
+            cx.notify();
+        }
+    }
+
     /// The tab strip: the app first, then one tab per web page, then any temporary tab.
     pub(super) fn tab_strip(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme();
-        let tab = |id: gpui::ElementId, label: gpui::AnyElement, active: bool| {
-            let name = id.to_string();
-            h_flex()
-                .id(id)
-                .debug_selector(move || name)
-                .h_full()
-                .max_w(px(220.0))
-                .min_w_0()
-                .px_3()
-                .gap_1()
-                .items_center()
-                .text_sm()
-                .cursor_pointer()
-                .border_r_1()
-                .border_color(theme.border)
-                .when(active, |t| t.bg(theme.background))
-                .when(!active, |t| t.text_color(theme.muted_foreground))
-                .child(label)
-        };
-        let mut strip = h_flex()
-            .id("web-tabs")
-            .h(px(34.0))
-            .flex_none()
-            .overflow_x_scroll()
-            .bg(theme.title_bar)
-            .border_b_1()
-            .border_color(theme.title_bar_border)
-            .drag_over::<crate::devops::DragPod>(|s, _, _, cx| {
-                s.bg(cx.theme().primary.opacity(0.2))
-            })
-            .on_drop(cx.listener(|ws, _: &crate::devops::DragPod, _, cx| {
-                ws.devops
-                    .update(cx, |d, cx| d.dock_pod(crate::devops::PodSpot::Tab, cx))
-            }))
-            .child(
-                tab(
-                    "tab-app".into(),
-                    Icon::new(gpui_kit_assets::IconName::Factory).into_any_element(),
-                    self.preview.is_none() && self.active_tab.is_none() && !self.term_active,
-                )
-                .tooltip(|window, cx| Tooltip::new("pabrica").build(window, cx))
-                .on_click(cx.listener(|ws, _, _, cx| ws.switch_tab(None, cx))),
-            );
+        let boxed = |icon: gpui::AnyElement| div().pl_2().child(icon);
+        let x = |id: gpui::ElementId| Button::new(id).icon(IconName::Close).tooltip(close_tip(cx));
+        let app = ComponentTab::new()
+            .debug_selector(|| "tab-app".into())
+            .icon(Icon::new(gpui_kit_assets::IconName::Factory))
+            .aria_label("pabrica")
+            .cursor_pointer()
+            .tooltip(|window, cx| Tooltip::new("pabrica").build(window, cx))
+            .on_click(cx.listener(|ws, _, window, cx| {
+                ws.switch_tab(None, cx);
+                ws.focus_page(window, cx);
+            }));
+        let mut tabs = vec![app];
+        let keys = crate::keymap::ActiveKeys::get(cx);
+        let [left, right] = [
+            &crate::keymap::MoveAppTabLeft as &dyn gpui::Action,
+            &crate::keymap::MoveAppTabRight,
+        ]
+        .map(|a| keys.label(a).unwrap_or_default());
+        let tip = format!("Drag it, or press {left} or {right}, to move it");
         for (i, t) in self.tabs.iter().enumerate() {
             let (title, icon) = match t {
                 Tab::Web(pane, _) => (
@@ -647,96 +628,86 @@ impl Workspace {
                         .into_any_element(),
                 ),
             };
-            strip = strip.child(
-                tab(
-                    ("tab-web", i).into(),
-                    h_flex()
-                        .min_w_0()
-                        .gap_1p5()
-                        .child(div().flex_none().child(icon))
-                        .child(div().min_w_0().truncate().child(title))
-                        .into_any_element(),
-                    self.preview.is_none() && self.active_tab == Some(i),
-                )
-                .on_click(cx.listener(move |ws, _, _, cx| ws.switch_tab(Some(i), cx)))
-                .on_aux_click(middle_click(
-                    cx.listener(move |ws, _, _, cx| ws.close_tab(i, cx)),
-                ))
-                .child(
-                    Button::new(("tab-close", i))
-                        .icon(IconName::Close)
-                        .tooltip(close_tip(cx))
-                        .ghost()
-                        .xsmall()
-                        .on_click(cx.listener(move |ws, _, _, cx| {
-                            cx.stop_propagation();
-                            ws.close_tab(i, cx)
-                        })),
-                ),
+            let x = x(("tab-close", i).into()).on_click(cx.listener(move |ws, _, _, cx| {
+                cx.stop_propagation();
+                ws.close_tab(i, cx)
+            }));
+            tabs.push(
+                tab_strip::tab(title, tip.clone(), x)
+                    .debug_selector(move || format!("tab-web-{i}"))
+                    .prefix(boxed(icon))
+                    .on_click(cx.listener(move |ws, _, window, cx| {
+                        ws.switch_tab(Some(i), cx);
+                        ws.focus_page(window, cx);
+                    }))
+                    .on_aux_click(middle_click(
+                        cx.listener(move |ws, _, _, cx| ws.close_tab(i, cx)),
+                    )),
             );
         }
-        // Temp tabs sit at the right end of the strip.
-        if self.term.is_some() || self.preview.is_some() {
-            strip = strip.child(div().flex_1().min_w(px(16.0)).h_full());
-        }
+        let mut active = match self.term_active {
+            true => None,
+            false => Some(self.active_tab.map_or(0, |i| i + 1)),
+        };
+        let leaves = "It closes when you go to another tab";
         if let Some((_, _, title)) = &self.term {
-            strip = strip.child(
-                tab(
-                    "tab-term".into(),
-                    h_flex()
-                        .min_w_0()
-                        .gap_1p5()
-                        .child(
-                            div()
-                                .flex_none()
-                                .child(Icon::new(IconName::SquareTerminal).small()),
-                        )
-                        .child(div().min_w_0().truncate().italic().child(title.clone()))
-                        .into_any_element(),
-                    self.term_active,
-                )
-                .on_aux_click(middle_click(cx.listener(|ws, _, _, cx| ws.close_term(cx))))
-                .child(
-                    Button::new("tab-term-close")
-                        .icon(IconName::Close)
-                        .tooltip(close_tip(cx))
-                        .ghost()
-                        .xsmall()
-                        .on_click(cx.listener(|ws, _, _, cx| {
-                            cx.stop_propagation();
-                            ws.close_term(cx)
-                        })),
-                ),
+            if self.term_active {
+                active = Some(tabs.len());
+            }
+            let x = x("tab-term-close".into()).on_click(cx.listener(|ws, _, _, cx| {
+                cx.stop_propagation();
+                ws.close_term(cx)
+            }));
+            tabs.push(
+                tab_strip::tab(title.clone(), leaves, x)
+                    .debug_selector(|| "tab-term".into())
+                    // Temp tabs are at the right end of the strip.
+                    .ml_auto()
+                    .italic()
+                    .prefix(boxed(
+                        Icon::new(IconName::SquareTerminal)
+                            .small()
+                            .into_any_element(),
+                    ))
+                    .on_aux_click(middle_click(cx.listener(|ws, _, _, cx| ws.close_term(cx)))),
             );
         }
         if let Some(p) = &self.preview {
+            active = Some(tabs.len());
             let (kind, title) = p.pane.read(cx).heading();
-            // Italic, like a preview tab in VS Code: it closes when you switch away.
-            strip = strip.child(
-                tab(
-                    "tab-preview".into(),
-                    div()
-                        .min_w_0()
-                        .truncate()
-                        .italic()
-                        .child(title.unwrap_or_else(|| kind.to_owned()))
-                        .into_any_element(),
-                    true,
-                )
-                .on_aux_click(middle_click(
-                    cx.listener(|ws, _, _, cx| ws.close_preview(cx)),
-                ))
-                .child(
-                    Button::new("tab-preview-close")
-                        .icon(IconName::Close)
-                        .tooltip(close_tip(cx))
-                        .ghost()
-                        .xsmall()
-                        .on_click(cx.listener(|ws, _, _, cx| ws.close_preview(cx))),
-                ),
+            let x = x("tab-preview-close".into()).on_click(cx.listener(|ws, _, _, cx| {
+                cx.stop_propagation();
+                ws.close_preview(cx)
+            }));
+            tabs.push(
+                tab_strip::tab(title.unwrap_or_else(|| kind.to_owned()), leaves, x)
+                    .debug_selector(|| "tab-preview".into())
+                    .ml_auto()
+                    .italic()
+                    .on_aux_click(middle_click(
+                        cx.listener(|ws, _, _, cx| ws.close_preview(cx)),
+                    )),
             );
         }
-        strip
+        let me = cx.entity().downgrade();
+        let on_move = move |from: usize, to: usize, _: &mut Window, cx: &mut gpui::App| {
+            // The app is always the first tab.
+            let _ = me.update(cx, |ws, cx| {
+                if let Some(from) = from.checked_sub(1) {
+                    ws.move_tab(from, to.saturating_sub(1), cx)
+                }
+            });
+        };
+        (self.strip)
+            .render("web-tabs", Size::Medium, tabs, active, on_move)
+            .bg(theme.title_bar)
+            .drag_over::<crate::devops::DragPod>(|s, _, _, cx| {
+                s.bg(cx.theme().primary.opacity(0.2))
+            })
+            .on_drop(cx.listener(|ws, _: &crate::devops::DragPod, _, cx| {
+                ws.devops
+                    .update(cx, |d, cx| d.dock_pod(crate::devops::PodSpot::Tab, cx))
+            }))
     }
 }
 

@@ -2507,6 +2507,99 @@ fn a_middle_click_closes_any_app_tab_but_the_first() {
     });
 }
 
+#[test]
+fn the_app_tabs_move_by_drag_and_key_and_a_click_gives_the_page_the_keys() {
+    use crate::tab_strip::{drag, in_view};
+    big_stack(|| {
+        for style in [KeymapStyle::Vim, KeymapStyle::Default] {
+            let mut app = gpui::TestAppContext::single();
+            let mut state = FakeState::sample();
+            let row = state.rows[0].clone();
+            let ids: Vec<pabrica_core::RowId> =
+                (0..9).map(|i| format!("row_{i}").as_str().into()).collect();
+            for id in &ids {
+                let mut r = row.clone();
+                r.id = id.clone();
+                state.rows.push(r);
+            }
+            let (ws, cx) = open_with(&mut app, state);
+            cx.update(|_, cx| keymap::apply(&Default::default(), style, cx));
+            cx.simulate_resize(gpui::size(gpui::px(900.), gpui::px(600.)));
+            ws.update_in(cx, |w, window, cx| {
+                for (i, id) in ids.into_iter().enumerate() {
+                    w.open_files(id, format!("a title that is long {i}"), window, cx);
+                }
+            });
+            settle(cx);
+            let names = |cx: &mut VisualTestContext| -> String {
+                ws.read_with(cx, |w, _| {
+                    let end = |t: &super::Tab| match t {
+                        super::Tab::Files { title, .. } => title.chars().last(),
+                        _ => None,
+                    };
+                    w.tabs.iter().filter_map(end).collect()
+                })
+            };
+            let seen = |id: &str, cx: &mut VisualTestContext| {
+                let strip = ws.read_with(cx, |w, _| w.strip.view());
+                in_view(id.into(), strip, cx)
+            };
+            let page = |cx: &mut VisualTestContext| {
+                settle(cx);
+                ws.read_with(cx, |w, cx| match w.active_tab.and_then(|i| w.tabs.get(i)) {
+                    Some(super::Tab::Files { view, .. }) => view.read(cx).tree_focus.clone(),
+                    _ => w.page_focus(cx),
+                })
+            };
+            let page = |cx: &mut VisualTestContext| {
+                let f = page(cx);
+                cx.update(|w, _| f.is_focused(w))
+            };
+            assert!(seen("tab-web-8", cx) && !seen("tab-app", cx), "{style:?}");
+            cx.simulate_keystrokes("ctrl-tab");
+            assert!(page(cx) && seen("tab-app", cx), "{style:?}");
+            let click = |id: &'static str, cx: &mut VisualTestContext| {
+                let at = cx.debug_bounds(id).unwrap().center();
+                cx.simulate_click(at, gpui::Modifiers::default());
+                assert!(page(cx), "{id} {style:?}");
+                ws.read_with(cx, |w, _| w.active_tab)
+            };
+            assert_eq!(click("tab-web-0", cx), Some(0));
+            assert_eq!(click("tab-app", cx), None);
+            assert_eq!(click("tab-web-1", cx), Some(1));
+
+            drag("tab-web-1", "tab-web-0", false, cx);
+            assert_eq!(names(cx), "102345678", "{style:?}");
+            drag("tab-web-1", "tab-app", false, cx);
+            assert_eq!(names(cx), "012345678", "the app is still first");
+            drag("tab-app", "tab-web-1", true, cx);
+            assert_eq!(names(cx), "012345678", "the app does not move");
+            assert_eq!(ws.read_with(cx, |w, _| w.active_tab), Some(1));
+            cx.simulate_keystrokes("ctrl-alt-pagedown");
+            assert_eq!(names(cx), "021345678", "{style:?}");
+            cx.simulate_keystrokes("ctrl-alt-pageup ctrl-alt-pageup ctrl-alt-pageup");
+            assert_eq!(names(cx), "102345678", "{style:?}");
+            assert!(page(cx));
+
+            // A temporary tab is at the right end.
+            ws.update(cx, |w, cx| {
+                while w.tabs.len() > 1 {
+                    w.close_tab(1, cx)
+                }
+            });
+            let e = pabrica_core::EntityRef::Row(row.id);
+            ws.update_in(cx, |w, window, cx| w.open_preview(e, window, cx));
+            settle(cx);
+            let strip = ws.read_with(cx, |w, _| w.strip.view());
+            let b = cx.debug_bounds("tab-preview").unwrap();
+            assert!(
+                (strip.right() - b.right()).abs() < gpui::px(16.),
+                "{b:?} {strip:?}"
+            );
+        }
+    });
+}
+
 /// Space opens the leader menu from the editor's normal mode, and the menu gets the next key.
 #[test]
 fn the_leader_and_the_tab_keys_work_from_the_files_editor_in_normal_mode() {

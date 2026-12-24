@@ -213,6 +213,7 @@ pub struct Workspace {
     had_panel: bool,
     /// Web view tabs, like a browser's; hidden ones stay loaded.
     tabs: Vec<Tab>,
+    strip: crate::tab_strip::Strip,
     /// The temporary terminal tab, such as the AWS sign-in. Like the preview it is a temp tab: one at
     /// a time, at the right end, closed as soon as you move to another tab or page.
     term: Option<(Entity<crate::terminal::TerminalView>, Subscription, String)>,
@@ -570,6 +571,7 @@ impl Workspace {
             settings,
             detail: None,
             tabs: Vec::new(),
+            strip: Default::default(),
             term: None,
             term_active: false,
             active_tab: None,

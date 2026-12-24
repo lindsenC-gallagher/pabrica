@@ -12,7 +12,7 @@ use gpui::{
 };
 use gpui_component::button::{Button, ButtonVariants as _};
 use gpui_component::input::{Editor, EditorState, Input, InputEvent, InputState, RopeExt as _};
-use gpui_component::{ActiveTheme, IconName, Sizable as _, h_flex, v_flex};
+use gpui_component::{ActiveTheme, IconName, Sizable as _, Size, h_flex, v_flex};
 use lsp_types as lt;
 
 use super::{At, FilesView, LspState, Peek, Quick, SKIP, lsp, quick_open, read_text, symbols};
@@ -649,62 +649,35 @@ impl FilesView {
         if self.tabs.is_empty() {
             return None;
         }
-        let theme = cx.theme().clone();
         let active = self.active_tab();
-        let mut row = h_flex()
-            .id("files-tabs")
-            .flex_none()
-            .w_full()
-            .overflow_x_scroll()
-            .border_b_1()
-            .border_color(theme.border)
-            .bg(theme.secondary);
+        let mut tabs = Vec::new();
         for (i, t) in self.tabs.iter().enumerate() {
             let name = t
                 .path
                 .file_name()
                 .map(|n| n.to_string_lossy().into_owned())
                 .unwrap_or_default();
-            let on = active == Some(i);
-            let dirty = on && self.dirty;
+            let dirty = active == Some(i) && self.dirty;
             let path = t.path.clone();
-            row = row.child(
-                h_flex()
-                    .id(("tab", i))
+            let x = Button::new(("tab-close", i))
+                .debug_selector(move || format!("file-tab-x-{i}"))
+                .map(|b| match dirty {
+                    true => b.label("●"),
+                    false => b.icon(IconName::Close),
+                })
+                .tooltip(format!(
+                    "Close ({}, or :q in vim)",
+                    crate::keymap::display_keys(super::CLOSE_KEYS)
+                ))
+                .on_click(cx.listener(move |v, _, w, cx| {
+                    cx.stop_propagation();
+                    v.close_tab(i, w, cx);
+                }));
+            let tip = "Drag it, or press Ctrl+Shift+PageUp or PageDown, to move it";
+            tabs.push(
+                crate::tab_strip::tab(name, tip, x)
                     .debug_selector(move || format!("file-tab-{i}"))
-                    .flex_none()
-                    .gap_1()
-                    .pl_3()
-                    .pr_1()
-                    .py_1()
-                    .text_xs()
-                    .cursor_pointer()
-                    .border_r_1()
-                    .border_color(theme.border)
-                    .when(on, |d| d.bg(theme.background))
-                    .when(!on, |d| d.text_color(theme.muted_foreground))
-                    .hover(|s| s.bg(theme.secondary_hover))
-                    .child(div().when(t.preview, |d| d.italic()).child(name))
-                    .child(
-                        Button::new(("tab-close", i))
-                            .debug_selector(move || format!("file-tab-x-{i}"))
-                            .map(|b| match dirty {
-                                true => b.label("●"),
-                                false => b.icon(IconName::Close),
-                            })
-                            .ghost()
-                            .xsmall()
-                            // Its key closes it: Tab need not stop at each file.
-                            .tab_stop(false)
-                            .tooltip(format!(
-                                "Close ({}, or :q in vim)",
-                                crate::keymap::display_keys(super::CLOSE_KEYS)
-                            ))
-                            .on_click(cx.listener(move |v, _, w, cx| {
-                                cx.stop_propagation();
-                                v.close_tab(i, w, cx);
-                            })),
-                    )
+                    .when(t.preview, |d| d.italic())
                     .on_aux_click(crate::middle_click::middle_click(
                         cx.listener(move |v, _, w, cx| v.close_tab(i, w, cx)),
                     ))
@@ -712,12 +685,20 @@ impl FilesView {
                         if ev.click_count() > 1 {
                             v.keep_tab(&path, cx);
                         } else {
-                            v.open_at(path.clone(), None, w, cx);
+                            v.show_tab(path.clone(), w, cx);
                         }
                     })),
             );
         }
-        Some(row.into_any_element())
+        let me = cx.entity().downgrade();
+        let on_move = move |from, to, _: &mut Window, cx: &mut gpui::App| {
+            let _ = me.update(cx, |v, cx| {
+                crate::tab_strip::shift(&mut v.tabs, from, to);
+                cx.notify();
+            });
+        };
+        let strip = (self.strip).render("files-tabs", Size::Small, tabs, active, on_move);
+        Some(strip.into_any_element())
     }
 
     /// Every diagnostic the server sent, by file; a click opens it.
