@@ -97,6 +97,36 @@ fn every_page_fits_in_a_small_and_a_normal_window() {
     });
 }
 
+/// The placeholder goes once a box is filled, so its name is inside the box.
+#[test]
+fn a_filled_filter_box_on_devops_still_shows_its_name() {
+    big_stack(|| {
+        for style in super::answers::STYLES {
+            for (view, name, w) in [
+                (DevopsView::Kubernetes, "name-Filter", 1100.),
+                (DevopsView::Logs, "name-Find", 1400.),
+            ] {
+                let mut app = gpui::TestAppContext::single();
+                let (ws, cx) = super::open(&mut app);
+                cx.update(|_, cx| keymap::apply(&Default::default(), style, cx));
+                cx.simulate_resize(size(px(w), px(700.)));
+                ws.update_in(cx, |s, window, cx| {
+                    s.go(Route::Devops(Some(view)), window, cx)
+                });
+                settle(cx);
+                cx.simulate_keystrokes("ctrl-f");
+                cx.simulate_input("doors");
+                settle(cx);
+                let name = cx.debug_bounds(name).expect("the name");
+                assert!(
+                    name.size.width > px(10.) && name.right() < px(w),
+                    "{style:?}"
+                );
+            }
+        }
+    });
+}
+
 /// The whole command is in the task's panel.
 #[test]
 fn a_long_command_an_agent_asks_for_keeps_its_card_short() {

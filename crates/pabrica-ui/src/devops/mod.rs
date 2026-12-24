@@ -21,6 +21,7 @@ pub(crate) mod time_range;
 use std::collections::HashMap;
 use std::time::{Duration, Instant};
 
+use crate::form_frame::named_box;
 use crate::reading_cursor::Move;
 use gpui::{
     AnyElement, App, AppContext, Context, Entity, EventEmitter, FocusHandle, Focusable,
@@ -425,8 +426,8 @@ impl Focusable for DevopsPage {
 impl DevopsPage {
     pub fn new(engine: EngineHandle, window: &mut Window, cx: &mut Context<Self>) -> Self {
         bind(cx);
-        let pod_filter = cx
-            .new(|cx| InputState::new(window, cx).placeholder("Filter, or status:crash (Ctrl+F)"));
+        let pod_filter =
+            cx.new(|cx| InputState::new(window, cx).placeholder("text, or status:crash (Ctrl+F)"));
         let page = cx.weak_entity();
         crate::unsaved::watch(&cx.entity(), cx, Self::unsaved, Self::save_unsaved);
         crate::recovery::keep(&cx.entity(), cx, Self::lost);
@@ -435,11 +436,11 @@ impl DevopsPage {
                 .col_movable(false)
                 .col_selectable(false)
         });
-        let log_filter = cx
-            .new(|cx| InputState::new(window, cx).placeholder("Text or trace id to find (Ctrl+F)"));
+        let log_filter =
+            cx.new(|cx| InputState::new(window, cx).placeholder("text or trace id (Ctrl+F)"));
         let minutes = cx.new(|cx| InputState::new(window, cx).placeholder("Minutes"));
         minutes.update(cx, |s, cx| s.set_value("60", window, cx));
-        let dash_name = cx.new(|cx| InputState::new(window, cx).placeholder("Dashboard name"));
+        let dash_name = cx.new(|cx| InputState::new(window, cx).placeholder("of the dashboard"));
         let metrics_custom =
             cx.new(|cx| InputState::new(window, cx).placeholder("45m, or 09:00 to 12:30"));
         let subs = vec![
@@ -2194,7 +2195,7 @@ impl DevopsPage {
                         .debug_selector(|| "filter-box".into())
                         .flex_none()
                         .w(px(340.0))
-                        .child(Input::new(&self.pod_filter).small()),
+                        .child(named_box("Filter", &self.pod_filter, cx)),
                 )
                 .child(
                     h_flex()
@@ -2665,7 +2666,7 @@ impl DevopsPage {
             .child(
                 div()
                     .w(px(300.0))
-                    .child(Input::new(&self.log_filter).small()),
+                    .child(named_box("Find", &self.log_filter, cx)),
             )
             .child(
                 h_flex()
@@ -2991,7 +2992,7 @@ impl DevopsPage {
                 div()
                     .flex_none()
                     .w(px(240.0))
-                    .child(Input::new(&self.dash_name).small()),
+                    .child(named_box("Name", &self.dash_name, cx)),
             )
             .child(
                 Button::new("devops-dash-refresh")

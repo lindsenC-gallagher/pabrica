@@ -84,6 +84,8 @@ The link opens in your browser through the app's link helper.
 | **Split** | **Split** shows the next tab beside this one. The right side follows the left side's time. |
 | **Summary** | "What this log says": the most common sentences, with numbers and ids blanked, and their counts. **only** and **hide** add a rule. |
 
+The boxes for find, time, alert, bookmarks, CloudWatch and S3 have their name inside, so you still see it once the box is filled (`form_frame::named_box`, test `a_filled_box_still_shows_its_name_at_both_sizes`).
+
 Settings (wrap, JSON, gap, zones, minimap, timeline, alert, recent files and reads, saved filter sets) are in `<config>/logs/settings.json`.
 
 ## Ask Claude drives the page

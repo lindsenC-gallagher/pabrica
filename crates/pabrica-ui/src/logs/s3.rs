@@ -7,7 +7,7 @@ use gpui::{
     StatefulInteractiveElement, Styled, Subscription, Window, div, prelude::*,
 };
 use gpui_component::button::{Button, ButtonVariants};
-use gpui_component::input::{Input, InputEvent, InputState};
+use gpui_component::input::{InputEvent, InputState};
 use gpui_component::{ActiveTheme, Disableable, Sizable, h_flex, v_flex};
 use pabrica_core::{Command, Reply, S3List, S3Listing, S3Read};
 use pabrica_logs::view::bookmarks::RecentFetch;
@@ -16,6 +16,7 @@ use pabrica_logs::view::scratch;
 use super::LogsPage;
 use super::cloud::{muted, presets_button};
 use super::logic;
+use crate::form_frame::named_box;
 
 /// Objects one read takes at most; the engine refuses more.
 const MAX_READ: usize = 200;
@@ -55,8 +56,7 @@ impl S3Panel {
     pub fn new(window: &mut Window, cx: &mut Context<LogsPage>) -> Self {
         let place =
             cx.new(|cx| InputState::new(window, cx).placeholder("bucket/prefix, Enter lists it"));
-        let dates =
-            cx.new(|cx| InputState::new(window, cx).placeholder("Changed in: blank, 1d, a range"));
+        let dates = cx.new(|cx| InputState::new(window, cx).placeholder("blank, 1d, a range"));
         Self {
             place,
             dates,
@@ -472,7 +472,7 @@ impl LogsPage {
             .child(
                 h_flex()
                     .gap_1()
-                    .child(div().flex_1().child(Input::new(&s.place).small()))
+                    .child(div().flex_1().child(named_box("Place", &s.place, cx)))
                     .child(
                         Button::new("logs-s3-save")
                             .label(if is_saved { "★" } else { "☆" })
@@ -487,7 +487,7 @@ impl LogsPage {
             .child(
                 h_flex()
                     .gap_1()
-                    .child(div().flex_1().child(Input::new(&s.dates).small()))
+                    .child(div().flex_1().child(named_box("Changed in", &s.dates, cx)))
                     .child(presets_button("logs-s3-presets", s.dates.clone())),
             )
             .child(

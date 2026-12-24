@@ -19,7 +19,7 @@ use gpui::{
     StatefulInteractiveElement, Styled, Subscription, Task, Window, div, prelude::*, px,
 };
 use gpui_component::button::{Button, ButtonVariants};
-use gpui_component::input::{Input, InputEvent, InputState};
+use gpui_component::input::{InputEvent, InputState};
 use gpui_component::tooltip::Tooltip;
 use gpui_component::{ActiveTheme, Icon, IconName, Selectable, Sizable, Size, h_flex, v_flex};
 use pabrica_core::{EngineHandle, LogsView};
@@ -33,6 +33,7 @@ use pabrica_logs::{MatchKind, Matcher, concat};
 
 use viewer::{LogTab, ViewOpts};
 
+use crate::form_frame::named_box;
 use crate::keymap::Jump;
 use crate::tab_strip;
 
@@ -242,10 +243,10 @@ impl LogsPage {
         let format_problems = pabrica_logs::view::formats::install(&dir);
         let settings = LogSettings::load(&dir);
         let bookmarks = Bookmarks::load_from(&bookmarks_path(&dir));
-        let find = cx.new(|cx| InputState::new(window, cx).placeholder("Find (Ctrl+F)"));
+        let find = cx.new(|cx| InputState::new(window, cx).placeholder("text (Ctrl+F)"));
         // A placeholder is cut off, not wrapped, so these fit their boxes; hover for the detail.
-        let jump = cx.new(|cx| InputState::new(window, cx).placeholder("Go to time (Ctrl+G)"));
-        let alert = cx.new(|cx| InputState::new(window, cx).placeholder("Alert on new match"));
+        let jump = cx.new(|cx| InputState::new(window, cx).placeholder("09:15 (Ctrl+G)"));
+        let alert = cx.new(|cx| InputState::new(window, cx).placeholder("text in new lines"));
         alert.update(cx, |s, cx| s.set_value(settings.alert.clone(), window, cx));
         let mut cloud = cloud::Cloud::new(window, cx);
         cloud.set_engine(engine.clone());
@@ -1274,7 +1275,7 @@ impl LogsPage {
             .pb_1()
             .gap_1()
             .flex_wrap()
-            .child(div().w(px(260.0)).child(Input::new(&self.find).small()))
+            .child(div().w(px(260.0)).child(named_box("Find", &self.find, cx)))
             .child(
                 find(
                     "logs-find-regex",
@@ -1356,7 +1357,7 @@ impl LogsPage {
                     .tooltip(|w, cx| {
                         Tooltip::new("Jump to a time: 09:15, -1h or now (Ctrl+G)").build(w, cx)
                     })
-                    .child(Input::new(&self.jump).small()),
+                    .child(named_box("Go to time", &self.jump, cx)),
             )
             .child(
                 div()
@@ -1368,7 +1369,7 @@ impl LogsPage {
                         )
                         .build(w, cx)
                     })
-                    .child(Input::new(&self.alert).small()),
+                    .child(named_box("Alert on", &self.alert, cx)),
             )
             .into_any_element()
     }
@@ -1736,6 +1737,52 @@ mod tests {
                     let open: Vec<_> = p.tabs.iter().map(|t| t.read(cx).title.clone()).collect();
                     assert_eq!(open, ["b.log"]);
                 });
+            },
+        );
+    }
+
+    #[test]
+    fn a_filled_box_still_shows_its_name_at_both_sizes() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("a.log");
+        std::fs::write(&file, "one\n").unwrap();
+        crate::link_picker::on_page(
+            |window, cx| {
+                let engine = pabrica_core::fixtures::FakeEngine::start();
+                cx.new(|cx| LogsPage::new(engine, window, cx))
+            },
+            move |page, cx| {
+                page.update_in(cx, |p, window, cx| {
+                    p.dir = dir.path().join("settings");
+                    p.settings = LogSettings::default();
+                    assert!(p.open_path(&file, cx));
+                    p.side = Some(Side::Bookmarks);
+                    p.cloud_open = true;
+                    let boxes = [&p.find, &p.jump, &p.alert];
+                    for b in boxes.map(Clone::clone) {
+                        b.update(cx, |s, cx| s.set_value("PANIC", window, cx));
+                    }
+                });
+                for (w, h) in [(1100., 600.), (1500., 950.)] {
+                    cx.simulate_resize(gpui::size(px(w), px(h)));
+                    let names = [
+                        "name-Find",
+                        "name-Go to time",
+                        "name-Alert on",
+                        "name-Tag",
+                        "name-Search",
+                        "name-Groups",
+                        "name-Filter",
+                        "name-Time",
+                    ];
+                    for name in names {
+                        let at = cx.debug_bounds(name).unwrap_or_else(|| panic!("no {name}"));
+                        assert!(
+                            at.size.width > px(10.) && at.right() < px(w),
+                            "{name} {at:?}"
+                        );
+                    }
+                }
             },
         );
     }

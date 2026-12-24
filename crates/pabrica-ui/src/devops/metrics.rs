@@ -10,7 +10,6 @@ use gpui::{
 };
 use gpui_component::button::{Button, ButtonVariants};
 use gpui_component::chart::LineChart;
-use gpui_component::input::Input;
 use gpui_component::menu::{DropdownMenu, PopupMenuItem};
 use gpui_component::{ActiveTheme, Selectable, Sizable, h_flex, v_flex};
 use pabrica_config::{MetricsDashboard, MetricsPanel, PanelKind};
@@ -21,6 +20,7 @@ use super::DevopsPage;
 use super::time_range::{
     RANGE_PRESETS, REFRESH_PRESETS, TimeRange, Zone, parse_range, short_duration,
 };
+use crate::form_frame::named_box;
 
 pub type MetricFile = (PathBuf, Result<MetricsDashboard, String>);
 pub type PanelResult = Result<Vec<MetricSeries>, String>;
@@ -531,12 +531,11 @@ impl DevopsPage {
                     .ghost()
                     .on_click(cx.listener(|this, _, _, cx| this.zoom_out(cx))),
             )
-            .child(
-                div()
-                    .flex_none()
-                    .w(px(260.))
-                    .child(Input::new(&self.metrics_custom).small()),
-            )
+            .child(div().flex_none().w(px(260.)).child(named_box(
+                "Range",
+                &self.metrics_custom,
+                cx,
+            )))
             .child(
                 Button::new("devops-metrics-refresh")
                     .label("Refresh")

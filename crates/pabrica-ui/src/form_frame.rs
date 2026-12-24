@@ -1,11 +1,12 @@
 //! A form in a dialog: its buttons always show, and the fields scroll above them in a low window.
 
 use gpui::{
-    AnyElement, App, Div, InteractiveElement as _, IntoElement, KeyBinding,
+    AnyElement, App, Div, Entity, InteractiveElement as _, IntoElement, KeyBinding,
     KeyBindingContextPredicate, ParentElement as _, Styled as _, Window, div, px,
 };
+use gpui_component::input::{Input, InputState};
 use gpui_component::scroll::ScrollableElement as _;
-use gpui_component::{ActiveTheme as _, h_flex, v_flex};
+use gpui_component::{ActiveTheme as _, Sizable as _, h_flex, v_flex};
 
 /// What a dialog leaves free above and below it, with its border.
 const AROUND: f32 = 36.0;
@@ -25,6 +26,17 @@ pub fn tab_keys(cx: &App) -> Vec<KeyBinding> {
         KeyBinding::load(key, action, Some(inside.clone()), false, None, cx).ok()
     })
     .collect()
+}
+
+/// A small box with its name inside, as the placeholder goes once the box is filled.
+pub fn named_box(name: &'static str, state: &Entity<InputState>, cx: &App) -> Input {
+    let label = div()
+        .debug_selector(move || format!("name-{name}"))
+        .flex_none()
+        .text_xs()
+        .text_color(cx.theme().muted_foreground)
+        .child(name);
+    Input::new(state).small().aria_label(name).prefix(label)
 }
 
 pub fn form_frame(

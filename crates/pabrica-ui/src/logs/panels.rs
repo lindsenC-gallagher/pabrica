@@ -15,6 +15,7 @@ use pabrica_logs::view::{clusters, tracer};
 
 use super::viewer::LogTab;
 use super::{LogsPage, Side, logic};
+use crate::form_frame::named_box;
 
 pub struct Panels {
     value: Entity<InputState>,
@@ -63,8 +64,8 @@ impl Panels {
         Self {
             value: input("Value, Enter adds the rule", window, cx),
             preset: input("Save these rules as…", window, cx),
-            tag: input("Tag for the next bookmark", window, cx),
-            marks: input("Search bookmarks", window, cx),
+            tag: input("for the next bookmark", window, cx),
+            marks: input("the bookmarks", window, cx),
             trace_id: input("Request or trace id", window, cx),
             action: RuleAction::Include,
             target: Target::Line,
@@ -513,8 +514,8 @@ impl LogsPage {
         v_flex()
             .gap_2()
             .child(title("Bookmarks"))
-            .child(Input::new(&self.panels.tag).small())
-            .child(Input::new(&self.panels.marks).small())
+            .child(named_box("Tag", &self.panels.tag, cx))
+            .child(named_box("Search", &self.panels.marks, cx))
             .child(list)
             .into_any_element()
     }

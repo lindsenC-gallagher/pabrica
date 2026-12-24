@@ -6,7 +6,7 @@ use gpui::{
     StatefulInteractiveElement, Styled, Subscription, Window, div, prelude::*, px,
 };
 use gpui_component::button::{Button, ButtonVariants};
-use gpui_component::input::{Input, InputEvent, InputState};
+use gpui_component::input::{InputEvent, InputState};
 use gpui_component::menu::{DropdownMenu, PopupMenuItem};
 use gpui_component::{ActiveTheme, Disableable, Selectable, Sizable, h_flex, v_flex};
 use pabrica_config::DevopsConfig;
@@ -19,6 +19,7 @@ use pabrica_logs::view::scratch;
 use super::LogsPage;
 use super::logic::{self, CloudForm};
 use crate::devops::time_range::{RANGE_PRESETS, Zone as RangeZone};
+use crate::form_frame::named_box;
 
 /// Lines a read asks CloudWatch for, per environment.
 const READ_LIMIT: u32 = 10_000;
@@ -108,12 +109,11 @@ pub(super) const LIST_MIN_H: f32 = 130.0;
 
 impl Cloud {
     pub fn new(window: &mut Window, cx: &mut Context<LogsPage>) -> Self {
-        let search = cx.new(|cx| InputState::new(window, cx).placeholder("Search log groups"));
+        let search = cx.new(|cx| InputState::new(window, cx).placeholder("part of a name"));
         let range =
             cx.new(|cx| InputState::new(window, cx).placeholder("60, 45m, 3d or a date range"));
         range.update(cx, |s, cx| s.set_value("60", window, cx));
-        let filter =
-            cx.new(|cx| InputState::new(window, cx).placeholder("Filter (empty reads all lines)"));
+        let filter = cx.new(|cx| InputState::new(window, cx).placeholder("empty reads all lines"));
         Self {
             engine: None,
             form: CloudForm::default(),
@@ -649,7 +649,7 @@ impl LogsPage {
             .border_color(theme.border)
             .child(head)
             .child(envs)
-            .child(Input::new(&c.search).small())
+            .child(named_box("Groups", &c.search, cx))
             .child(
                 div()
                     .id("logs-groups")
@@ -660,11 +660,11 @@ impl LogsPage {
                     .child(list),
             )
             .child(muted(&what, &theme))
-            .child(Input::new(&c.filter).small())
+            .child(named_box("Filter", &c.filter, cx))
             .child(
                 h_flex()
                     .gap_1()
-                    .child(div().flex_1().child(Input::new(&c.range).small()))
+                    .child(div().flex_1().child(named_box("Time", &c.range, cx)))
                     .child(presets_button("logs-range-presets", c.range.clone())),
             )
             .child(
