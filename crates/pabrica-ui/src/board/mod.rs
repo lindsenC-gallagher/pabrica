@@ -44,6 +44,8 @@ pub struct BoardView {
     lanes: ListState,
     /// The selection moved: the next draw brings it into view.
     cursor_moved: bool,
+    /// How wide the board was drawn last.
+    drawn_w: gpui::Pixels,
     /// Sideways scroll of the grid when its columns do not fit.
     hscroll: ScrollHandle,
     agents: Vec<Agent>,
@@ -202,6 +204,7 @@ impl BoardView {
             slide_seq: 0,
             lanes: ListState::new(0, ListAlignment::Top, px(400.0)),
             cursor_moved: false,
+            drawn_w: px(0.),
             hscroll: ScrollHandle::new(),
             agents: Vec::new(),
             detail: None,
@@ -422,6 +425,39 @@ impl BoardView {
         )
         .absolute()
         .size_full()
+    }
+
+    /// Another width wraps the cards at other places, so the selected one can leave the view.
+    fn width_mark(&self, cx: &Context<Self>) -> impl IntoElement + use<> {
+        let me = cx.entity().downgrade();
+        gpui::canvas(
+            move |b, _, cx| {
+                cx.defer(move |cx| {
+                    let _ = me.update(cx, |this, cx| {
+                        if std::mem::replace(&mut this.drawn_w, b.size.width) != b.size.width {
+                            this.show_selected(cx);
+                        }
+                    });
+                });
+            },
+            |_, _, _, _| {},
+        )
+        .absolute()
+        .size_full()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn selected_lane(&self) -> Option<usize> {
+        Some(self.grid()?.place(self.sel.as_ref()?)?.0)
+    }
+
+    fn show_selected(&mut self, cx: &mut Context<Self>) {
+        let at = self.sel.as_ref().and_then(|s| self.grid()?.place(s));
+        if let Some((ix, card)) = at {
+            self.reveal_card(ix, card);
+            self.cursor_moved = true;
+            cx.notify();
+        }
     }
 
     fn show_cursor(&mut self, b: gpui::Bounds<gpui::Pixels>, cx: &mut Context<Self>) {

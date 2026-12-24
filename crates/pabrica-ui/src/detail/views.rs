@@ -819,6 +819,21 @@ fn row_agent_button(pane: &DetailPane, cx: &mut Context<DetailPane>) -> Option<g
     Some(div().max_w_full().child(menu).into_any_element())
 }
 
+/// The tasks of a row that wait for me, as its phase alone can say Complete.
+fn waits_for_me(tasks: &[pabrica_core::TaskView], cx: &Context<DetailPane>) -> Option<Div> {
+    let mut waits = (tasks.iter())
+        .filter(|t| t.task.status == TaskStatus::Blocked)
+        .peekable();
+    waits.peek()?;
+    let lines = waits.map(|t| div().text_sm().child(words(format!("• {}", t.task.title))));
+    Some(
+        v_flex()
+            .debug_selector(|| "row-waits".into())
+            .child(section("Waits for you (] goes to Tasks)", cx))
+            .children(lines),
+    )
+}
+
 /// The task's description, which agents read as extra context; a click swaps in a text box.
 fn description(pane: &DetailPane, body_md: &str, cx: &mut Context<DetailPane>) -> Div {
     let head = h_flex().child(section("Description", cx));
@@ -1591,6 +1606,7 @@ pub(super) fn row_body(pane: &DetailPane, cx: &mut Context<DetailPane>) -> AnyEl
             let mut body = v_flex()
                 .gap_1()
                 .child(meta)
+                .children(waits_for_me(&r.view.tasks, cx))
                 .child(section("Description", cx))
                 .child(markdown(pane, "row-body", &row.body_md, cx));
             if !row.depends_on.is_empty() {

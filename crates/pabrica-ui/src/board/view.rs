@@ -322,6 +322,7 @@ fn grid(this: &BoardView, cx: &mut Context<BoardView>) -> impl IntoElement {
             .relative()
             .flex_1()
             .min_h_0()
+            .child(this.width_mark(cx))
             .child(
                 div()
                     .id("board-grid")

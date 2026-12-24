@@ -164,3 +164,34 @@ fn a_todo_i_marked_done_comes_back_and_esc_in_its_box_shows_the_keys() {
         }
     });
 }
+
+/// The pane makes the board narrow, which wraps its cards and moves them.
+#[test]
+fn the_row_i_open_is_still_in_view() {
+    big_stack(|| {
+        for style in STYLES {
+            let mut app = gpui::TestAppContext::single();
+            let (ws, cx) = open(&mut app);
+            cx.update(|_, cx| keymap::apply(&Default::default(), style, cx));
+            cx.simulate_resize(size(px(1100.), px(600.)));
+            let board = ws.read_with(cx, |w, _| w.board.clone());
+            cx.update(|window, cx| window.focus(&board.focus_handle(cx), cx));
+            settle(cx);
+            cx.simulate_keystrokes("down down enter");
+            for _ in 0..4 {
+                settle(cx);
+            }
+            let sel = board.read_with(cx, |b, _| b.selected_lane()).unwrap();
+            let lane = match sel {
+                0 => cx.debug_bounds("lane-0"),
+                1 => cx.debug_bounds("lane-1"),
+                _ => cx.debug_bounds("lane-2"),
+            }
+            .expect("it is drawn");
+            assert!(
+                lane.top() < px(560.) && lane.bottom() > px(300.),
+                "{style:?}: {lane:?}"
+            );
+        }
+    });
+}

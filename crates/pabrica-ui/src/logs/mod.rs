@@ -21,6 +21,7 @@ use gpui::{
 };
 use gpui_component::button::{Button, ButtonVariants};
 use gpui_component::input::{InputEvent, InputState};
+use gpui_component::scroll::{Scrollbar, ScrollbarMode};
 use gpui_component::tooltip::Tooltip;
 use gpui_component::{ActiveTheme, Icon, IconName, Selectable, Sizable, Size, h_flex, v_flex};
 use pabrica_core::{EngineHandle, LogsView};
@@ -1829,14 +1830,25 @@ impl Render for LogsPage {
                             .h_full()
                             .child(
                                 div()
-                                    .id("logs-tools")
+                                    .relative()
                                     .flex_none()
+                                    .child(
+                                        div()
+                                            .id("logs-tools")
+                                            .when(short, |d| {
+                                                d.max_h(px(TOOLS_H))
+                                                    .overflow_y_scroll()
+                                                    .track_scroll(&self.tools_scroll)
+                                                    .pr(px(crate::hover_scroll::GUTTER * 2.))
+                                            })
+                                            .child(self.toolbar(cx)),
+                                    )
+                                    // Always there, as nothing else says that more buttons follow.
                                     .when(short, |d| {
-                                        d.max_h(px(TOOLS_H))
-                                            .overflow_y_scroll()
-                                            .track_scroll(&self.tools_scroll)
-                                    })
-                                    .child(self.toolbar(cx)),
+                                        let bar = Scrollbar::vertical(&self.tools_scroll);
+                                        let bar = bar.mode(ScrollbarMode::Always);
+                                        d.child(div().absolute().inset_0().child(bar))
+                                    }),
                             )
                             .child(self.find_bar(cx))
                             .child(
