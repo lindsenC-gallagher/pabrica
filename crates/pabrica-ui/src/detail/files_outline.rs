@@ -675,7 +675,8 @@ impl FilesView {
                 }));
             let tip = "Drag it, or press Ctrl+Shift+PageUp or PageDown, to move it";
             tabs.push(
-                crate::tab_strip::tab(name, tip, x)
+                self.strip
+                    .tab(name, tip, x)
                     .debug_selector(move || format!("file-tab-{i}"))
                     .when(t.preview, |d| d.italic())
                     .on_aux_click(crate::middle_click::middle_click(

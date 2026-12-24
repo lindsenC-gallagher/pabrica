@@ -1012,7 +1012,8 @@ impl LogsPage {
                 }));
             let tip = "Drag it, or press Ctrl+Shift+PageUp or PageDown, to move it";
             tabs.push(
-                tab_strip::tab(t.title.clone(), tip, x)
+                self.strip
+                    .tab(t.title.clone(), tip, x)
                     .debug_selector(move || format!("logs-tab-{i}"))
                     .when(marked, |d| d.prefix(marks))
                     .on_aux_click(crate::middle_click::middle_click(

@@ -90,7 +90,7 @@ impl Workspace {
                             window.dispatch_event(gpui::PlatformInput::MouseUp(up), cx);
                         });
                     }
-                    // `demo:{"type":"agents";"simulated":true}`: a demo command, `;` for `,`.
+                    // `demo:{"action":"tick"}`: a demo command, `;` for `,`.
                     Some(("demo", json)) => {
                         if let Ok(c) = serde_json::from_str(&json.replace(';', ",")) {
                             ws.call(Command::Demo(c), cx);
@@ -104,15 +104,15 @@ impl Workspace {
                     // `tab:2`: the open row detail's tab. `file:src/main.rs`: the row's files tab on that file.
                     Some(("tab", n)) => {
                         let n = n.parse().unwrap_or(0);
-                        ws.board.update(cx, |b, cx| {
-                            b.demo_detail(window, cx, |d, _, cx| d.set_tab(n, cx))
-                        });
+                        if let Some(d) = ws.panes(cx).last() {
+                            d.update(cx, |d, cx| d.set_tab(n, cx));
+                        }
                     }
                     Some(("file", rel)) => {
                         let rel = rel.to_owned();
-                        ws.board.update(cx, |b, cx| {
-                            b.demo_detail(window, cx, |d, _, cx| d.open_files(cx))
-                        });
+                        if let Some(d) = ws.panes(cx).last() {
+                            d.update(cx, |d, cx| d.open_files(cx));
+                        }
                         let view = ws.tabs.iter().rev().find_map(|t| match t {
                             Tab::Files { view, .. } => Some(view.clone()),
                             _ => None,

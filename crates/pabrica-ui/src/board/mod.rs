@@ -937,19 +937,6 @@ impl BoardView {
         cx.notify();
     }
 
-    /// Demo steps only: runs `f` on the open detail pane.
-    #[cfg(debug_assertions)]
-    pub fn demo_detail(
-        &mut self,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-        f: impl FnOnce(&mut DetailPane, &mut Window, &mut Context<DetailPane>),
-    ) {
-        if let Some(d) = &self.detail {
-            d.update(cx, |d, cx| f(d, window, cx));
-        }
-    }
-
     fn with_detail(
         &mut self,
         cx: &mut Context<Self>,

@@ -15,7 +15,9 @@ use gpui_component::{Sizable, Size};
 #[derive(Default)]
 pub(crate) struct Strip {
     scroll: ScrollHandle,
-    seen: Cell<(Option<usize>, usize)>,
+    seen: Cell<(Option<usize>, usize, usize, gpui::Pixels)>,
+    /// How long the titles of the tabs made for this draw are.
+    chars: Cell<usize>,
 }
 
 impl Strip {
@@ -28,7 +30,9 @@ impl Strip {
         active: Option<usize>,
         on_move: impl Fn(usize, usize, &mut Window, &mut App) + 'static,
     ) -> Div {
-        let now = (active, tabs.len());
+        // A title that loads late, or a narrower window, can push the open tab out of view.
+        let width = self.scroll.bounds().size.width;
+        let now = (active, tabs.len(), self.chars.take(), width);
         if self.seen.replace(now) != now
             && let Some(i) = active
         {
@@ -50,14 +54,25 @@ impl Strip {
             .child(bar)
     }
 
+    /// A tab with a title and an x. `tip` shows on hover, under the whole title.
+    pub(crate) fn tab(
+        &self,
+        title: impl Into<SharedString>,
+        tip: impl Into<SharedString>,
+        x: Button,
+    ) -> Tab {
+        let title = title.into();
+        self.chars.set(self.chars.get() + title.chars().count());
+        tab(title, tip, x)
+    }
+
     #[cfg(test)]
     pub(crate) fn view(&self) -> gpui::Bounds<gpui::Pixels> {
         self.scroll.bounds()
     }
 }
 
-/// A tab with a title and an x. `tip` shows on hover, under the whole title.
-pub(crate) fn tab(title: impl Into<SharedString>, tip: impl Into<SharedString>, x: Button) -> Tab {
+fn tab(title: impl Into<SharedString>, tip: impl Into<SharedString>, x: Button) -> Tab {
     let (title, tip) = (title.into(), tip.into());
     let shown = title.clone();
     Tab::new()
@@ -145,6 +160,54 @@ mod tests {
     struct Page {
         strip: Strip,
         dropped: bool,
+    }
+
+    /// Twelve tabs with the last one open.
+    struct Many {
+        strip: Strip,
+        last: &'static str,
+    }
+
+    impl Render for Many {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            let tabs = (0..12usize).map(|i| {
+                let title = if i == 11 {
+                    self.last
+                } else {
+                    "a tab of some length"
+                };
+                (self.strip)
+                    .tab(title, "", Button::new(("x", i)))
+                    .debug_selector(move || format!("tab-{i}"))
+            });
+            let tabs = tabs.collect();
+            let strip = (self.strip).render("strip", Size::Medium, tabs, Some(11), |_, _, _, _| {});
+            div().size_full().child(strip)
+        }
+    }
+
+    #[test]
+    fn the_open_tab_is_in_view_when_its_title_loads_late_or_the_window_shrinks() {
+        let mut app = gpui::TestAppContext::single();
+        app.update(gpui_component::init);
+        let (page, cx) = app.add_window_view(|_, _| Many {
+            strip: Strip::default(),
+            last: "Task",
+        });
+        let shown = |cx: &mut gpui::VisualTestContext| {
+            cx.run_until_parked();
+            let view = page.read_with(cx, |p, _| p.strip.view());
+            in_view("tab-11".into(), view, cx)
+        };
+        cx.simulate_resize(gpui::size(px(900.0), px(400.0)));
+        assert!(shown(cx));
+        page.update(cx, |p, cx| {
+            p.last = "T9 Fix the login after a token refresh";
+            cx.notify();
+        });
+        assert!(shown(cx), "a longer title");
+        cx.simulate_resize(gpui::size(px(500.0), px(400.0)));
+        assert!(shown(cx), "a narrower window");
     }
 
     struct Pod;

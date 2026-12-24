@@ -406,7 +406,7 @@ impl Workspace {
     }
 
     /// The panes on this screen that are not in a session tab.
-    fn panes(&self, cx: &gpui::App) -> Vec<Entity<DetailPane>> {
+    pub(super) fn panes(&self, cx: &gpui::App) -> Vec<Entity<DetailPane>> {
         let board = self.board.read(cx).detail_pane();
         let mut all: Vec<_> = board.into_iter().collect();
         all.extend(self.detail.iter().map(|d| d.0.clone()));
@@ -633,7 +633,8 @@ impl Workspace {
                 ws.close_tab(i, cx)
             }));
             tabs.push(
-                tab_strip::tab(title, tip.clone(), x)
+                self.strip
+                    .tab(title, tip.clone(), x)
                     .debug_selector(move || format!("tab-web-{i}"))
                     .prefix(boxed(icon))
                     .on_click(cx.listener(move |ws, _, window, cx| {
@@ -659,7 +660,8 @@ impl Workspace {
                 ws.close_term(cx)
             }));
             tabs.push(
-                tab_strip::tab(title.clone(), leaves, x)
+                self.strip
+                    .tab(title.clone(), leaves, x)
                     .debug_selector(|| "tab-term".into())
                     // Temp tabs are at the right end of the strip.
                     .ml_auto()
@@ -680,7 +682,8 @@ impl Workspace {
                 ws.close_preview(cx)
             }));
             tabs.push(
-                tab_strip::tab(title.unwrap_or_else(|| kind.to_owned()), leaves, x)
+                self.strip
+                    .tab(title.unwrap_or_else(|| kind.to_owned()), leaves, x)
                     .debug_selector(|| "tab-preview".into())
                     .ml_auto()
                     .italic()
