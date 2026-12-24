@@ -282,6 +282,22 @@ impl Render for Sidebar {
             .on_action(cx.listener(|s, _: &PrevKind, w, cx| s.step_kind(-1, w, cx)))
             .on_action(cx.listener(|s, _: &OpenSelected, _, cx| s.open_cursor(cx)))
             .on_action(cx.listener(|s, _: &TogglePin, _, cx| s.toggle_pin(cx)))
+            .on_action(
+                cx.listener(|s, _: &keymap::FoldPinned, _, cx| s.toggle_fold(Fold::Pinned, cx)),
+            )
+            .on_action(
+                cx.listener(|s, _: &keymap::FoldRecent, _, cx| s.toggle_fold(Fold::Recent, cx)),
+            )
+            .on_action(
+                cx.listener(|s, _: &keymap::FoldAgents, _, cx| s.toggle_fold(Fold::Agents, cx)),
+            )
+            .on_action(cx.listener(|s, _: &keymap::TallerAgents, _, cx| {
+                s.size_agents(Some(panel::RESIZE_STEP), cx)
+            }))
+            .on_action(cx.listener(|s, _: &keymap::ShorterAgents, _, cx| {
+                s.size_agents(Some(-panel::RESIZE_STEP), cx)
+            }))
+            .on_action(cx.listener(|s, _: &keymap::FitAgents, _, cx| s.size_agents(None, cx)))
             .w(px(self.width(cx)))
             .flex_none()
             .h_full()
@@ -310,7 +326,10 @@ impl Render for Sidebar {
                 .when(has_recent, |d| d.min_h(gpui::rems(6.)).flex_shrink_0()),
             )
             .child(self.footer(focused, cx))
-            .child(crate::theme::focus_ring(focused, cx));
+            .child(crate::theme::focus_ring(focused, cx))
+            .child(crate::reading_cursor::mark(cx, |s: &mut Self, b| {
+                s.drawn.1 = b.size.height
+            }));
         let root = keymap::on_jumps(root, cx, |s, j: Jump, _, cx| {
             s.go_to(j.from(s.cursor, s.len()), cx)
         });
@@ -564,6 +583,9 @@ impl Sidebar {
             .flex_none()
             .when_some(height, |d, h| d.h(px(h)))
             .when(!folded, |d| d.child(panel::agents_divider(cx)))
+            .child(crate::reading_cursor::mark(cx, |s: &mut Self, b| {
+                s.drawn.0 = b.size.height
+            }))
             .gap_2()
             .pt_2()
             .border_t_1()

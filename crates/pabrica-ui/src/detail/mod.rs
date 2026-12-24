@@ -1541,8 +1541,14 @@ impl DetailPane {
         }
     }
 
-    /// `g x`: every link in what the pane has loaded, and a work item's links, to pick by key.
+    /// `g x`: every link in what the pane has loaded, the links of a work item, and the checks,
+    /// specs and screenshots, to pick by key.
     fn pick_link(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let items = self.pickable(cx);
+        crate::link_picker::open(items, window, cx);
+    }
+
+    pub(crate) fn pickable(&self, cx: &Context<Self>) -> Vec<crate::link_picker::Item> {
         use crate::link_picker::{Item, links_in};
         let mut md: Vec<&str> = Vec::new();
         if let Some(t) = &self.task {
@@ -1585,7 +1591,25 @@ impl DetailPane {
                 items.push(Item::url(format!("{label}  {url}"), url));
             }
         }
-        crate::link_picker::open(items, window, cx);
+        for c in self.pr.iter().flat_map(|p| &p.checks) {
+            if let Some(url) = &c.url {
+                items.push(Item::url(format!("Check: {}", c.name), url.clone()));
+            }
+        }
+        items.extend(self.spec_items(cx));
+        let of_task = self.task.iter().flat_map(|t| &t.artifacts);
+        let of_row = self.row.iter().flat_map(|r| &r.artifacts);
+        let artifacts: Vec<_> = of_task.chain(of_row).cloned().collect();
+        for (label, path) in verify::shots(&artifacts) {
+            let does = move |_: &mut Window, cx: &mut gpui::App| {
+                crate::webview::open_image(&path, cx);
+            };
+            items.push(Item {
+                label,
+                does: std::rc::Rc::new(does),
+            });
+        }
+        items
     }
 
     /// `a` and `b`: the task's main and send-back buttons, by its kind. On a Signoff, `b`

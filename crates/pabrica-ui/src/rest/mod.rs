@@ -93,6 +93,8 @@ const ENV_KEYS: &str = "alt-e";
 const FILE_KEYS: &str = "alt-f";
 const RAW_KEYS: &str = "alt-r";
 const HEADERS_KEYS: &str = "alt-v";
+/// The response headers.
+const HEADERS: &str = "RestHeaders";
 const SAVE_RESPONSE_KEYS: &str = "ctrl-shift-s";
 /// History lines shown under the open file.
 const HISTORY_SHOWN: usize = 10;
@@ -136,6 +138,8 @@ fn bind(cx: &mut App) {
     ]);
 
     cx.bind_keys(crate::keymap::half_bindings(LIST));
+    cx.bind_keys(crate::reading_cursor::bindings(HEADERS));
+    cx.bind_keys(crate::reading_cursor::page_bindings(HEADERS));
 }
 
 fn hint(keys: &str) -> impl IntoElement + use<> {
@@ -218,6 +222,13 @@ pub struct RestPage {
     body_view: Option<Entity<EditorState>>,
     pub(crate) raw: bool,
     pub(crate) show_headers: bool,
+    headers_focus: FocusHandle,
+    headers_scroll: ScrollHandle,
+    headers_at: crate::reading_cursor::ReadingCursor,
+    /// The body gets the keys once it is drawn again.
+    body_keys: bool,
+    /// The response had the keys when the page was last drawn.
+    in_response: bool,
     new_file: Option<(Entity<InputState>, Subscription)>,
     /// For the new file's box and a secret's.
     leave: crate::kept::Leave,
@@ -298,6 +309,11 @@ impl RestPage {
             body_view: None,
             raw: false,
             show_headers: false,
+            headers_focus: cx.focus_handle(),
+            headers_scroll: ScrollHandle::new(),
+            headers_at: Default::default(),
+            body_keys: false,
+            in_response: false,
             new_file: None,
             leave,
             renaming: None,
@@ -629,6 +645,7 @@ impl RestPage {
                         }
                         this.response = Some(*r);
                         this.body_view = None;
+                        this.body_keys = this.in_response && !this.show_headers;
                     }
                     Ok(other) => this.error = Some(format!("Unexpected reply: {other:?}")),
                     Err(e) => this.error = Some(e.message),
@@ -1332,16 +1349,40 @@ impl RestPage {
     fn panes(&self) -> Vec<Pane> {
         let mut out = vec![Pane::List];
         out.extend(self.open.is_some().then_some(Pane::Editor));
-        let body = self.response.is_some() && self.error.is_none() && !self.show_headers;
-        out.extend((body && self.body_view.is_some()).then_some(Pane::Response));
+        let shown = self.response.is_some() && self.error.is_none();
+        let some = self.show_headers || self.body_view.is_some();
+        out.extend((shown && some).then_some(Pane::Response));
         out
+    }
+
+    /// `change` shows the response in another way, and the keys in it stay in it.
+    fn show_response(
+        &mut self,
+        change: fn(&mut Self),
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let keyed = self.pane(window, cx) == Pane::Response;
+        change(self);
+        if keyed && self.show_headers {
+            window.focus(&self.headers_focus, cx);
+        }
+        self.body_keys = keyed && !self.show_headers;
+        cx.notify();
+    }
+
+    fn flip_raw(&mut self) {
+        self.raw = !self.raw;
+        self.body_view = None;
     }
 
     fn pane(&self, window: &Window, cx: &App) -> Pane {
         let body = self.body_view.as_ref();
         if self.list_focus.contains_focused(window, cx) {
             Pane::List
-        } else if body.is_some_and(|b| b.focus_handle(cx).is_focused(window)) {
+        } else if body.is_some_and(|b| b.focus_handle(cx).is_focused(window))
+            || self.headers_focus.is_focused(window)
+        {
             Pane::Response
         } else {
             Pane::Editor
@@ -1362,6 +1403,7 @@ impl RestPage {
         };
         match (to, &self.body_view) {
             (Some(Pane::List), _) => window.focus(&self.list_focus, cx),
+            (Some(Pane::Response), _) if self.show_headers => window.focus(&self.headers_focus, cx),
             (Some(Pane::Response), Some(b)) => b.update(cx, |b, cx| b.focus(window, cx)),
             (Some(_), _) => self.focus_editor(window, cx),
             (None, _) => return cx.propagate(),
@@ -1798,9 +1840,8 @@ impl RestPage {
                     .ghost()
                     .selected(self.show_headers)
                     .child(hint(HEADERS_KEYS))
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.show_headers = !this.show_headers;
-                        cx.notify();
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        this.show_response(|p| p.show_headers = !p.show_headers, window, cx)
                     })),
             )
             .child(
@@ -1810,20 +1851,17 @@ impl RestPage {
                     .ghost()
                     .selected(self.raw)
                     .child(hint(RAW_KEYS))
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.raw = !this.raw;
-                        this.body_view = None;
-                        cx.notify();
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        this.show_response(Self::flip_raw, window, cx)
                     })),
             );
         let summary = summary.child(buttons);
         let body: gpui::AnyElement = if self.show_headers {
-            let mut list = v_flex()
-                .id("rest-resp-headers")
-                .p_3()
-                .gap_1()
-                .overflow_y_scroll()
-                .text_sm();
+            let keyed = self.headers_focus.is_focused(window);
+            let mut list = v_flex().relative().p_3().gap_1().text_sm();
+            if keyed {
+                list = list.child(self.headers_at.band(window.line_height(), true, cx));
+            }
             for (i, (k, v)) in r.headers.iter().enumerate() {
                 list = list.child(
                     h_flex()
@@ -1836,7 +1874,19 @@ impl RestPage {
                         .child(SelectableText::new(("rest-h", i), v.clone())),
                 );
             }
-            list.into_any_element()
+            let pane = div()
+                .id("rest-resp-headers")
+                .size_full()
+                .overflow_y_scroll()
+                .track_scroll(&self.headers_scroll)
+                .track_focus(&self.headers_focus)
+                .key_context(HEADERS);
+            crate::reading_cursor::on_moves(pane, cx, |p: &mut Self, m, window, cx| {
+                p.headers_at.go(m, window.line_height(), &p.headers_scroll);
+                cx.notify();
+            })
+            .child(list)
+            .into_any_element()
         } else {
             let (text, lang) = shown_body(&r.body, self.raw);
             let view = self.body_view.get_or_insert_with(|| {
@@ -1847,6 +1897,9 @@ impl RestPage {
                         .default_value(text)
                 })
             });
+            if std::mem::take(&mut self.body_keys) {
+                view.update(cx, |b, cx| b.focus(window, cx));
+            }
             Editor::new(view)
                 .readonly(true)
                 .bordered(false)
@@ -2048,6 +2101,11 @@ impl Render for RestPage {
         });
         let secrets = self.secrets_row(cx);
         let warnings = self.warnings_row(cx);
+        // The error has no text to move in.
+        if self.in_response && self.error.is_some() {
+            self.focus_editor(window, cx);
+        }
+        self.in_response = self.pane(window, cx) == Pane::Response;
         let editor_keyed = self.focus_handle(cx).is_focused(window) && self.open.is_some();
         let pane = self.pane(window, cx);
         let ring = |p: Pane| pane == p && (p != Pane::Editor || editor_keyed);
@@ -2093,14 +2151,11 @@ impl Render for RestPage {
             .on_action(cx.listener(|this, _: &MakeSecret, w, cx| this.make_secret(w, cx)))
             .on_action(cx.listener(|this, _: &NextEnv, _, cx| this.next_env(cx)))
             .on_action(cx.listener(|this, _: &NextFile, window, cx| this.next_file(window, cx)))
-            .on_action(cx.listener(|this, _: &ToggleRaw, _, cx| {
-                this.raw = !this.raw;
-                this.body_view = None;
-                cx.notify();
+            .on_action(cx.listener(|this, _: &ToggleRaw, window, cx| {
+                this.show_response(Self::flip_raw, window, cx)
             }))
-            .on_action(cx.listener(|this, _: &ToggleHeaders, _, cx| {
-                this.show_headers = !this.show_headers;
-                cx.notify();
+            .on_action(cx.listener(|this, _: &ToggleHeaders, window, cx| {
+                this.show_response(|p| p.show_headers = !p.show_headers, window, cx)
             }))
             .child(toolbar)
             .children(new_file)

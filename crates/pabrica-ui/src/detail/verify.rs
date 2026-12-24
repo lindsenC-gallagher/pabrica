@@ -13,6 +13,20 @@ use super::DetailPane;
 const NAME_W: f32 = 160.0;
 const CELL_W: f32 = 130.0;
 
+/// The screenshots of the matrix, each with its name.
+pub(super) fn shots(artifacts: &[Artifact]) -> Vec<(String, std::path::PathBuf)> {
+    let m = VerifyMatrix::from_artifacts(artifacts);
+    let mut out = Vec::new();
+    for (e, env) in m.environments.iter().enumerate() {
+        for (v, size) in m.viewports.iter().enumerate() {
+            if let Some(path) = m.cell(e, v).and_then(|c| c.screenshot.clone()) {
+                out.push((format!("Screenshot: {env}, {size}"), path));
+            }
+        }
+    }
+    out
+}
+
 /// The matrix built from `verdict` artifacts, or nothing when there are none.
 pub(super) fn matrix_view(
     id: &str,
@@ -41,12 +55,14 @@ pub(super) fn matrix_view(
     let mut table = v_flex()
         .gap_1()
         .child(
-            div()
+            h_flex()
+                .gap_2()
                 .text_xs()
                 .text_color(theme.muted_foreground)
                 .child(words(format!(
                     "{pass} pass · {fail} fail · {blocked} blocked"
-                ))),
+                )))
+                .children((!shots(artifacts).is_empty()).then(|| crate::keymap::key_hint("G X"))),
         )
         .child(head.text_color(theme.muted_foreground));
     for (e, env) in m.environments.iter().enumerate() {

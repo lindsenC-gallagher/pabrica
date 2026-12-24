@@ -3,16 +3,17 @@
 
 use super::caret::words;
 use gpui::{
-    Context, Div, InteractiveElement, ParentElement, StatefulInteractiveElement, Styled, div,
+    App, Context, Div, InteractiveElement, ParentElement, StatefulInteractiveElement, Styled,
+    Window, div,
 };
 use gpui_component::button::{Button, ButtonVariants};
 use gpui_component::{ActiveTheme, Sizable, h_flex, v_flex};
 use pabrica_core::ghplus::{self, DiffFile, PrFindings, PrSkillKind};
 use pabrica_core::{Command, EntityRef, PrRef, Reply};
 
-use super::DetailPane;
 use super::remote::ask_button;
 use super::views::{long_chip, muted, one_line, section};
+use super::{DetailPane, DetailTarget};
 
 /// What the pane loaded for one PR.
 #[derive(Default)]
@@ -25,6 +26,8 @@ pub(crate) struct GhPlus {
     diff_failed: Option<std::time::Instant>,
     /// The spec whose diff is open.
     open_spec: Option<usize>,
+    /// Where the row of the open spec was drawn last.
+    spec_at: Option<gpui::Bounds<gpui::Pixels>>,
     pub(super) show_translations: bool,
     note: Option<String>,
 }
@@ -205,6 +208,65 @@ impl DetailPane {
 }
 
 /// The skill bar, findings, specs and folded translations, under the check bar.
+impl DetailPane {
+    #[cfg(test)]
+    pub(crate) fn set_files(&mut self, files: Vec<DiffFile>, cx: &mut Context<Self>) {
+        self.ghplus.files = files;
+        cx.notify();
+    }
+
+    #[cfg(test)]
+    pub(crate) fn spec_open(&self) -> Option<usize> {
+        self.ghplus.open_spec
+    }
+
+    fn toggle_spec(&mut self, i: usize, cx: &mut Context<Self>) {
+        let was = self.ghplus.open_spec.take();
+        self.ghplus.open_spec = (was != Some(i)).then_some(i);
+        cx.notify();
+    }
+
+    /// The spec files, for `g x`: a pick shows or hides the changes, as a click does.
+    pub(super) fn spec_items(&self, cx: &Context<Self>) -> Vec<crate::link_picker::Item> {
+        let tab = match &self.target {
+            DetailTarget::Row(_) => Some(super::ROW_TAB_PR),
+            DetailTarget::Task(_) => return Vec::new(),
+            _ => None,
+        };
+        let me = cx.entity().downgrade();
+        let item = |i: usize| {
+            let me = me.clone();
+            let does = move |window: &mut Window, cx: &mut App| {
+                let _ = me.update(cx, |p, cx| {
+                    if let Some(tab) = tab {
+                        p.set_tab(tab, cx);
+                    }
+                    p.toggle_spec(i, cx);
+                });
+                let me = me.clone();
+                // Once it is drawn, for its place.
+                window.on_next_frame(move |_, cx| {
+                    let _ = me.update(cx, |p, cx| {
+                        if let Some(at) = p.ghplus.spec_at.take() {
+                            crate::reading_cursor::bring_into_view(&p.body_scroll, at);
+                            cx.notify();
+                        }
+                    });
+                });
+            };
+            crate::link_picker::Item {
+                label: format!("Spec: {}", self.ghplus.files[i].path),
+                does: std::rc::Rc::new(does),
+            }
+        };
+        file_groups(&self.ghplus.files)
+            .0
+            .into_iter()
+            .map(item)
+            .collect()
+    }
+}
+
 pub(super) fn ghplus_view(pane: &DetailPane, pr: &EntityRef, cx: &mut Context<DetailPane>) -> Div {
     let g = &pane.ghplus;
     let theme = cx.theme().clone();
@@ -291,7 +353,12 @@ pub(super) fn ghplus_view(pane: &DetailPane, pr: &EntityRef, cx: &mut Context<De
 
     let (specs, _, foreign) = file_groups(&g.files);
     if !specs.is_empty() {
-        out = out.child(section("Specs", cx));
+        out = out.child(
+            h_flex()
+                .gap_2()
+                .child(section("Specs", cx))
+                .child(crate::keymap::key_hint("G X")),
+        );
         for i in specs {
             let f = &g.files[i];
             let open = g.open_spec == Some(i);
@@ -302,13 +369,12 @@ pub(super) fn ghplus_view(pane: &DetailPane, pr: &EntityRef, cx: &mut Context<De
                     .text_sm()
                     .cursor_pointer()
                     .hover(|s| s.bg(theme.list_hover))
-                    .on_click(cx.listener(move |p, _, _, cx| {
-                        p.ghplus.open_spec = if p.ghplus.open_spec == Some(i) {
-                            None
-                        } else {
-                            Some(i)
-                        };
-                        cx.notify();
+                    .on_click(cx.listener(move |p, _, _, cx| p.toggle_spec(i, cx)))
+                    .relative()
+                    .children(open.then(|| {
+                        crate::reading_cursor::mark(cx, |p: &mut DetailPane, b| {
+                            p.ghplus.spec_at = Some(b)
+                        })
                     }))
                     .child(one_line(f.path.clone()).text_color(theme.link))
                     .child(

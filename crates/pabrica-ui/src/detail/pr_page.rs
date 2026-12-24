@@ -334,14 +334,21 @@ pub(super) fn merge_box(d: &PrDetail, cx: &Context<DetailPane>) -> Div {
     let (check_state, head, counts) = checks_summary(&d.checks);
     let (merge_state, merge) = merge_line(snap);
     let mut checks = v_flex().child(
-        box_line("pr-box-checks", check_state, head.to_owned(), cx).child(
-            div()
-                .debug_selector(|| "pr-checks-count".into())
-                .min_w_0()
-                .text_xs()
-                .text_color(theme.muted_foreground)
-                .child(words(counts)),
-        ),
+        box_line("pr-box-checks", check_state, head.to_owned(), cx)
+            .child(
+                div()
+                    .debug_selector(|| "pr-checks-count".into())
+                    .min_w_0()
+                    .text_xs()
+                    .text_color(theme.muted_foreground)
+                    .child(words(counts)),
+            )
+            .children(
+                d.checks
+                    .iter()
+                    .any(|c| c.url.is_some())
+                    .then(|| crate::keymap::key_hint("G X")),
+            ),
     );
     for (i, c) in d.checks.iter().enumerate() {
         let url = c.url.clone();

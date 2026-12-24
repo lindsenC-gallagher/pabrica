@@ -24,6 +24,8 @@ mod every_page;
 mod forms;
 #[path = "keyboard_tests/item_menu.rs"]
 mod item_menu;
+#[path = "keyboard_tests/mouse_only.rs"]
+mod mouse_only;
 #[path = "keyboard_tests/notes.rs"]
 mod notes;
 #[path = "keyboard_tests/pages_fit.rs"]

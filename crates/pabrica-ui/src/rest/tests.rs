@@ -2191,3 +2191,56 @@ fn a_key_opens_the_menu_of_a_file_in_the_list() {
     cx.run_until_parked();
     assert!(page.read_with(cx, |p, _| p.renaming.is_some()), "Rename");
 }
+
+#[test]
+fn the_response_headers_scroll_by_key_and_the_keys_stay_in_the_response() {
+    for vim in [true, false] {
+        let mut app = gpui::TestAppContext::single();
+        let d = folder();
+        let (page, cx) = open(&mut app, d.path().to_path_buf());
+        page.update_in(cx, |p, window, cx| {
+            p.set_vim(vim, cx);
+            p.response = Some(RestResponse {
+                status: 200,
+                body: "one\ntwo".into(),
+                headers: (0..200)
+                    .map(|i| (format!("h{i}"), "v".to_owned()))
+                    .collect(),
+                ..Default::default()
+            });
+            p.focus_editor(window, cx);
+            cx.notify();
+        });
+        let pane = |cx: &mut VisualTestContext| {
+            cx.run_until_parked();
+            cx.update(|window, cx| window.draw(cx).clear(cx));
+            page.update_in(cx, |p, window, cx| p.pane(window, cx))
+        };
+        let top = |cx: &mut VisualTestContext| {
+            page.read_with(cx, |p, _| f32::from(p.headers_scroll.offset().y))
+        };
+        assert_eq!(pane(cx), Pane::Editor);
+        cx.dispatch_action(FocusPaneNext);
+        assert_eq!(pane(cx), Pane::Response);
+        cx.simulate_keystrokes("alt-v");
+        assert_eq!(pane(cx), Pane::Response, "the headers have the keys");
+        assert_eq!(top(cx), 0.);
+        cx.simulate_keystrokes("shift-g");
+        pane(cx);
+        assert!(top(cx) < -100., "G goes to the last header");
+        cx.simulate_keystrokes("g g");
+        pane(cx);
+        assert_eq!(top(cx), 0.);
+        cx.simulate_keystrokes("ctrl-d d pagedown");
+        pane(cx);
+        assert!(top(cx) < 0.);
+        cx.simulate_keystrokes("alt-v");
+        pane(cx);
+        assert_eq!(pane(cx), Pane::Response, "the body has them");
+        cx.simulate_keystrokes("alt-r");
+        pane(cx);
+        assert_eq!(pane(cx), Pane::Response, "raw keeps them");
+        cx.dispatch_action(FocusPanePrev);
+        assert_eq!(pane(cx), Pane::Editor);
+    }
+}

@@ -146,6 +146,14 @@ impl Fold {
             Fold::Agents => "Agents",
         }
     }
+
+    fn keys(self) -> &'static str {
+        match self {
+            Fold::Pinned => "Z P",
+            Fold::Recent => "Z R",
+            Fold::Agents => "Z A",
+        }
+    }
 }
 
 /// Folded sections from a `config.get` reply; unknown names are skipped.
@@ -236,6 +244,8 @@ pub struct Sidebar {
     /// The cursor moved, so the next draw brings its line into view.
     cursor_moved: bool,
     agents_scroll: gpui::ScrollHandle,
+    /// How tall Agents and the whole sidebar were drawn last.
+    drawn: (gpui::Pixels, gpui::Pixels),
     /// The token menu is open.
     token_open: bool,
     _watch: Task<()>,
@@ -305,6 +315,7 @@ impl Sidebar {
             nav_scroll: gpui::ScrollHandle::new(),
             cursor_moved: false,
             agents_scroll: gpui::ScrollHandle::new(),
+            drawn: Default::default(),
             roster: Vec::new(),
             container_agents: Default::default(),
             containers_up: Default::default(),
@@ -723,6 +734,11 @@ impl Sidebar {
         }
     }
 
+    #[cfg(test)]
+    pub(crate) fn is_folded(&self, key: &str) -> bool {
+        self.folded.iter().any(|f| f.key() == key)
+    }
+
     /// Folds or unfolds a section and saves the set to `ui.sidebar.collapsed_sections`.
     fn toggle_fold(&mut self, fold: Fold, cx: &mut Context<Self>) {
         let patch = fold_patch(&mut self.folded, fold);
@@ -733,6 +749,18 @@ impl Sidebar {
             let _ = engine.call(Command::ConfigPatch { patch }).await;
         })
         .detach();
+    }
+
+    /// Moves the top edge of Agents by `by` px, as dragging it does. `None` fits its content.
+    fn size_agents(&mut self, by: Option<f32>, cx: &mut Context<Self>) {
+        if self.is_collapsed(cx) || self.folded.contains(&Fold::Agents) {
+            return;
+        }
+        let (drawn, all) = (f32::from(self.drawn.0), f32::from(self.drawn.1));
+        let now = crate::panel::panels(cx).agents_height.unwrap_or(drawn);
+        let to = by.map(|by| crate::panel::agents_height(now + by, all));
+        crate::panel::update(cx, |p| p.agents_height = to);
+        cx.notify();
     }
 
     /// A section title that folds its section on click, with a chevron showing which way.
@@ -750,6 +778,14 @@ impl Sidebar {
             .cursor_pointer()
             .hover(move |s| s.text_color(fg))
             .on_click(cx.listener(move |s, _, _, cx| s.toggle_fold(fold, cx)))
+            .tooltip(move |window, cx| {
+                let does = if folded { "Unfold" } else { "Fold" };
+                let mut says = format!("{does}  {}", fold.keys());
+                if fold == Fold::Agents && !folded {
+                    says += "\nTaller, shorter, fit  Alt+Shift+Up, Alt+Shift+Down, =";
+                }
+                gpui_component::tooltip::Tooltip::new(says).build(window, cx)
+            })
             .child(
                 Icon::new(if folded {
                     IconName::ChevronRight
